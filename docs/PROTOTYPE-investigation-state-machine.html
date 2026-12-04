@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>PROTOTYPE: Investigation State Machine Walkthrough</title>
+  <style>
+    * { font-family: system-ui, sans-serif; }
+    body { max-width: 1200px; margin: 20px auto; padding: 20px; background: #f5f5f5; }
+    .header { background: #fff3cd; border: 2px solid #ff6b00; padding: 15px; margin-bottom: 20px; border-radius: 4px; }
+    .header h1 { margin: 0; color: #cc3300; }
+    .header p { margin: 5px 0 0 0; color: #666; }
+    
+    .container { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
+    .panel { background: white; border: 1px solid #ddd; border-radius: 4px; padding: 15px; }
+    .panel h2 { margin: 0 0 15px 0; font-size: 18px; }
+    
+    .state-display { background: #f0f0f0; padding: 12px; border-radius: 3px; font-family: monospace; font-size: 12px; overflow-y: auto; max-height: 400px; white-space: pre-wrap; word-break: break-word; }
+    
+    .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 15px; }
+    button { padding: 8px 12px; border: 1px solid #ccc; background: #f9f9f9; cursor: pointer; border-radius: 3px; }
+    button:hover { background: #e8e8e8; }
+    button.success { background: #d4edda; border-color: #28a745; }
+    button.danger { background: #f8d7da; border-color: #dc3545; }
+    button.warning { background: #fff3cd; border-color: #ffc107; }
+    
+    .log { background: #f9f9f9; border: 1px solid #ddd; border-radius: 3px; padding: 12px; font-family: monospace; font-size: 11px; max-height: 300px; overflow-y: auto; }
+    .log-entry { margin: 4px 0; padding: 4px 0; border-bottom: 1px solid #eee; }
+    .log-entry:last-child { border-bottom: none; }
+    
+    .tabs { display: flex; gap: 0; margin-bottom: 15px; border-bottom: 2px solid #ddd; }
+    .tab-btn { padding: 10px 15px; background: #f5f5f5; border: none; cursor: pointer; border-bottom: 3px solid transparent; margin-bottom: -2px; }
+    .tab-btn.active { background: white; border-bottom-color: #0066cc; }
+    .tab-content { display: none; }
+    .tab-content.active { display: block; }
+  </style>
+</head>
+<body>
+
+<div class="header">
+  <h1>🧪 PROTOTYPE: Investigation State Machine</h1>
+  <p><strong>Purpose:</strong> Walk through investigation lifecycle, auth, errors, and retry logic. <strong>Throwaway code—double-click to run.</strong></p>
+</div>
+
+<div class="tabs">
+  <button class="tab-btn active" onclick="switchTab('scenario-happy-path')">Happy Path</button>
+  <button class="tab-btn" onclick="switchTab('scenario-auth')">Auth & Isolation</button>
+  <button class="tab-btn" onclick="switchTab('scenario-errors')">Error Scenarios</button>
+  <button class="tab-btn" onclick="switchTab('scenario-polling')">Polling & Status</button>
+  <button class="tab-btn" onclick="switchTab('scenario-retry')">Job Retries</button>
+</div>
+
+<!-- Scenario 1: Happy Path -->
+<div id="scenario-happy-path" class="tab-content active">
+  <div class="container">
+    <div class="panel">
+      <h2>Happy Path: Investigation Completes</h2>
+      <div class="buttons">
+        <button class="success" onclick="happyPath_init()">1. User starts investigation</button>
+        <button class="success" onclick="happyPath_running()">2. Worker picks up job</button>
+        <button class="success" onclick="happyPath_evidence()">3. Connectors collect evidence</button>
+        <button class="success" onclick="happyPath_complete()">4. Investigation completes</button>
+        <button onclick="resetState()">Reset</button>
+      </div>
+      <div class="state-display" id="state-happy"></div>
+    </div>
+    <div class="panel">
+      <h2>Log</h2>
+      <div class="log" id="log-happy"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Scenario 2: Auth & Isolation -->
+<div id="scenario-auth" class="tab-content">
+  <div class="container">
+    <div class="panel">
+      <h2>Auth: User Isolation</h2>
+      <div class="buttons">
+        <button class="success" onclick="auth_user1_login()">1. User 1 logs in</button>
+        <button class="success" onclick="auth_user1_investigate()">2. User 1 starts investigation</button>
+        <button class="success" onclick="auth_user2_login()">3. User 2 logs in</button>
+        <button class="danger" onclick="auth_user2_access_u1()">4. User 2 tries to access User 1's investigation</button>
+        <button class="success" onclick="auth_user2_own()">5. User 2 creates own investigation</button>
+        <button onclick="resetState()">Reset</button>
+      </div>
+      <div class="state-display" id="state-auth"></div>
+    </div>
+    <div class="panel">
+      <h2>Log</h2>
+      <div class="log" id="log-auth"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Scenario 3: Errors -->
+<div id="scenario-errors" class="tab-content">
+  <div class="container">
+    <div class="panel">
+      <h2>Error: Integration Down</h2>
+      <div class="buttons">
+        <button class="success" onclick="error_init()">1. User starts investigation</button>
+        <button class="danger" onclick="error_dynatrace_down()">2. Dynatrace connector times out</button>
+        <button class="warning" onclick="error_grafana_ok()">3. Grafana succeeds (degraded mode)</button>
+        <button class="success" onclick="error_complete_degraded()">4. Investigation completes with limited evidence</button>
+        <button onclick="resetState()">Reset</button>
+      </div>
+      <div class="state-display" id="state-errors"></div>
+    </div>
+    <div class="panel">
+      <h2>Log</h2>
+      <div class="log" id="log-errors"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Scenario 4: Polling -->
+<div id="scenario-polling" class="tab-content">
+  <div class="container">
+    <div class="panel">
+      <h2>Polling: get_investigation_status</h2>
+      <div class="buttons">
+        <button class="success" onclick="polling_init()">1. Start investigation</button>
+        <button class="warning" onclick="polling_check1()">2. Poll #1 (still pending)</button>
+        <button class="warning" onclick="polling_check2()">3. Poll #2 (now running)</button>
+        <button class="warning" onclick="polling_check3()">4. Poll #3 (still running, 70%)</button>
+        <button class="success" onclick="polling_complete()">5. Poll #4 (completed!)</button>
+        <button onclick="resetState()">Reset</button>
+      </div>
+      <div class="state-display" id="state-polling"></div>
+    </div>
+    <div class="panel">
+      <h2>Log</h2>
+      <div class="log" id="log-polling"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Scenario 5: Retries -->
+<div id="scenario-retry" class="tab-content">
+  <div class="container">
+    <div class="panel">
+      <h2>Retry: Job Max Attempts</h2>
+      <div class="buttons">
+        <button class="success" onclick="retry_init()">1. Start investigation (Job created)</button>
+        <button class="danger" onclick="retry_attempt1_fail()">2. Attempt 1: LLM timeout → fail (backoff 10s)</button>
+        <button class="warning" onclick="retry_attempt2_fail()">3. Attempt 2: Network error → fail (backoff 30s)</button>
+        <button class="danger" onclick="retry_attempt3_fail()">4. Attempt 3: LLM still down → fail (max retries)</button>
+        <button class="success" onclick="retry_manual()">5. Manual retry (new job, attempt 1)</button>
+        <button onclick="resetState()">Reset</button>
+      </div>
+      <div class="state-display" id="state-retry"></div>
+    </div>
+    <div class="panel">
+      <h2>Log</h2>
+      <div class="log" id="log-retry"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+let globalState = {};
+
+function setState(key, value) {
+  globalState[key] = value;
+  renderState();
+}
+
+function getState(key) {
+  return globalState[key];
+}
+
+function addLog(panelId, message) {
+  const logPanel = document.getElementById(panelId);
+  const entry = document.createElement('div');
+  entry.className = 'log-entry';
+  const time = new Date().toLocaleTimeString();
+  entry.textContent = `[${time}] ${message}`;
+  logPanel.appendChild(entry);
+  logPanel.scrollTop = logPanel.scrollHeight;
+}
+
+function renderState() {
+  ['happy', 'auth', 'errors', 'polling', 'retry'].forEach(key => {
+    const el = document.getElementById(`state-${key}`);
+    if (el) el.textContent = JSON.stringify(globalState, null, 2);
+  });
+}
+
+function resetState() {
+  globalState = {};
+  ['happy', 'auth', 'errors', 'polling', 'retry'].forEach(key => {
+    document.getElementById(`log-${key}`).innerHTML = '';
+  });
+  renderState();
+}
+
+function switchTab(tabId) {
+  document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
+  document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+  document.getElementById(tabId).classList.add('active');
+  event.target.classList.add('active');
+}
+
+// --- Happy Path ---
+function happyPath_init() {
+  const invId = 'inv-' + Math.random().toString(36).substr(2, 9);
+  const jobId = 'job-' + Math.random().toString(36).substr(2, 9);
+  setState('happyPath', {
+    investigation: {
+      id: invId,
+      app_id: 'payment-service',
+      status: 'pending',
+      created_by: 'alice@company.com',
+      created_at: new Date().toISOString(),
+      time_window: { start: '2026-12-04T10:00:00Z', end: '2026-12-04T11:00:00Z' },
+      description: 'Why is payment service slow?'
+    },
+    job: {
+      id: jobId,
+      investigation_id: invId,
+      status: 'pending',
+      attempt: 1,
+      created_at: new Date().toISOString()
+    }
+  });
+  addLog('log-happy', `✅ Investigation ${invId} created (status: pending). Job ${jobId} enqueued.`);
+}
+
+function happyPath_running() {
+  const state = getState('happyPath');
+  if (!state) { addLog('log-happy', '❌ Initialize first'); return; }
+  state.investigation.status = 'running';
+  state.job.status = 'running';
+  state.job.started_at = new Date().toISOString();
+  setState('happyPath', state);
+  addLog('log-happy', `🚀 Worker acquired job. Investigation status → running. Collecting evidence...`);
+}
+
+function happyPath_evidence() {
+  const state = getState('happyPath');
+  if (!state || state.job.status !== 'running') { addLog('log-happy', '❌ Start job first'); return; }
+  state.evidence = [
+    { type: 'metric', source: 'dynatrace', metric: 'P99_latency_ms', value: 2500, timestamp: new Date().toISOString() },
+    { type: 'log', source: 'grafana', query: 'error rate', value: '5.2%', timestamp: new Date().toISOString() }
+  ];
+  setState('happyPath', state);
+  addLog('log-happy', `📊 Collected evidence: P99 latency 2500ms, error rate 5.2%. Running LLM analysis...`);
+}
+
+function happyPath_complete() {
+  const state = getState('happyPath');
+  if (!state || !state.evidence) { addLog('log-happy', '❌ Collect evidence first'); return; }
+  state.investigation.status = 'completed';
+  state.job.status = 'completed';
+  state.job.completed_at = new Date().toISOString();
+  state.report = {
+    summary: 'Database connection pool exhausted',
+    findings: [
+      { type: 'spike', description: 'Connection pool utilization 95%+', confidence: 0.95 },
+      { type: 'error_rate', description: 'Connection timeout errors spiked', confidence: 0.88 }
+    ],
+    hypotheses: [
+      { layer: 'configuration', description: 'Pool size (50) insufficient for load', confidence: 0.85 },
+      { layer: 'infrastructure', description: 'Database CPU throttled', confidence: 0.60 }
+    ],
+    recommendations: [
+      { layer: 'configuration', text: 'Increase pool size from 50 to 150', severity: 'critical' },
+      { layer: 'infrastructure', text: 'Monitor database CPU; consider vertical scaling', severity: 'warning' }
+    ]
+  };
+  setState('happyPath', state);
+  addLog('log-happy', `✅ Investigation completed. Report ready.`);
+}
+
+// --- Auth & Isolation ---
+function auth_user1_login() {
+  setState('auth', {
+    users: {
+      'user1': { id: 'u1', email: 'alice@company.com', role: 'USER', token: 'token_u1_abc', investigations: [] },
+      'user2': null
+    }
+  });
+  addLog('log-auth', `✅ User 1 (alice@company.com) logged in. Token: token_u1_abc`);
+}
+
+function auth_user1_investigate() {
+  const state = getState('auth');
+  if (!state || !state.users.user1) { addLog('log-auth', '❌ User 1 login first'); return; }
+  const invId = 'inv-auth-u1-' + Math.random().toString(36).substr(2, 5);
+  state.users.user1.investigations.push({ id: invId, app_id: 'app1', created_by: 'alice@company.com' });
+  setState('auth', state);
+  addLog('log-auth', `✅ User 1 created investigation ${invId}`);
+}
+
+function auth_user2_login() {
+  const state = getState('auth');
+  if (!state) { addLog('log-auth', '❌ User 1 login first'); return; }
+  state.users.user2 = { id: 'u2', email: 'bob@company.com', role: 'USER', token: 'token_u2_xyz', investigations: [] };
+  setState('auth', state);
+  addLog('log-auth', `✅ User 2 (bob@company.com) logged in. Token: token_u2_xyz`);
+}
+
+function auth_user2_access_u1() {
+  const state = getState('auth');
+  if (!state || !state.users.user1 || !state.users.user2) { addLog('log-auth', '❌ Setup users first'); return; }
+  const u1Inv = state.users.user1.investigations[0];
+  if (!u1Inv) { addLog('log-auth', '❌ User 1 must create investigation first'); return; }
+  addLog('log-auth', `❌ User 2 tried to fetch investigation ${u1Inv.id}. DENIED: investigation belongs to alice@company.com`);
+}
+
+function auth_user2_own() {
+  const state = getState('auth');
+  if (!state || !state.users.user2) { addLog('log-auth', '❌ User 2 login first'); return; }
+  const invId = 'inv-auth-u2-' + Math.random().toString(36).substr(2, 5);
+  state.users.user2.investigations.push({ id: invId, app_id: 'app2', created_by: 'bob@company.com' });
+  setState('auth', state);
+  addLog('log-auth', `✅ User 2 created investigation ${invId}. Each user sees only their own.`);
+}
+
+// --- Error Scenarios ---
+function error_init() {
+  setState('errors', {
+    investigation: { id: 'inv-err-1', status: 'running', started_at: new Date().toISOString() },
+    integrations: { dynatrace: 'pending', grafana: 'pending' }
+  });
+  addLog('log-errors', `🚀 Investigation started. Querying Dynatrace & Grafana in parallel...`);
+}
+
+function error_dynatrace_down() {
+  const state = getState('errors');
+  if (!state) { addLog('log-errors', '❌ Initialize first'); return; }
+  state.integrations.dynatrace = 'failed';
+  state.dynatrace_error = 'timeout after 30s';
+  setState('errors', state);
+  addLog('log-errors', `❌ Dynatrace connector timed out (30s). Continuing with Grafana...`);
+}
+
+function error_grafana_ok() {
+  const state = getState('errors');
+  if (!state || state.integrations.dynatrace !== 'failed') { addLog('log-errors', '❌ Trigger Dynatrace error first'); return; }
+  state.integrations.grafana = 'success';
+  state.evidence = [
+    { source: 'grafana', metric: 'cpu_utilization', value: '95%' },
+    { source: 'grafana', logs: 'sample error logs' }
+  ];
+  setState('errors', state);
+  addLog('log-errors', `✅ Grafana succeeded. Report will flag: "Dynatrace unavailable; analysis based on Grafana data only"`);
+}
+
+function error_complete_degraded() {
+  const state = getState('errors');
+  if (!state || state.integrations.grafana !== 'success') { addLog('log-errors', '❌ Grafana must succeed first'); return; }
+  state.investigation.status = 'completed';
+  state.report_note = 'Investigation completed in degraded mode (Dynatrace unavailable). Evidence limited to Grafana. Confidence scores adjusted.';
+  setState('errors', state);
+  addLog('log-errors', `✅ Investigation completed. Report generated with degradation flag.`);
+}
+
+// --- Polling ---
+function polling_init() {
+  setState('polling', {
+    investigation: { id: 'inv-poll-1', status: 'pending', created_at: new Date().toISOString() },
+    polls: []
+  });
+  addLog('log-polling', `📍 Investigation inv-poll-1 created. Ready to poll.`);
+}
+
+function polling_check(pollNum, status, progress) {
+  const state = getState('polling');
+  if (!state) { addLog('log-polling', '❌ Initialize first'); return; }
+  state.investigation.status = status;
+  state.investigation.progress_percent = progress;
+  const poll = { timestamp: new Date().toISOString(), status, progress_percent: progress };
+  state.polls.push(poll);
+  setState('polling', state);
+  addLog('log-polling', `🔍 Poll #${pollNum}: status=${status}, progress=${progress}%`);
+}
+
+function polling_check1() { polling_check(1, 'pending', 0); }
+function polling_check2() { polling_check(2, 'running', 10); }
+function polling_check3() { polling_check(3, 'running', 70); }
+function polling_complete() {
+  const state = getState('polling');
+  if (!state) { addLog('log-polling', '❌ Initialize first'); return; }
+  state.investigation.status = 'completed';
+  state.investigation.progress_percent = 100;
+  state.investigation.completed_at = new Date().toISOString();
+  state.polls.push({ timestamp: new Date().toISOString(), status: 'completed', progress_percent: 100 });
+  setState('polling', state);
+  addLog('log-polling', `🔍 Poll #4: status=completed! Report available.`);
+}
+
+// --- Retries ---
+function retry_init() {
+  setState('retry', {
+    investigation: { id: 'inv-retry-1', status: 'running' },
+    job: { id: 'job-retry-1', attempt: 1, status: 'running', max_attempts: 3, backoff_strategy: 'exponential' },
+    attempts: []
+  });
+  addLog('log-retry', `🚀 Investigation started. Job attempt 1 of 3.`);
+}
+
+function retry_attempt1_fail() {
+  const state = getState('retry');
+  if (!state || state.job.attempt !== 1) { addLog('log-retry', '❌ Initialize first'); return; }
+  state.attempts.push({ attempt: 1, error: 'LLM timeout', next_backoff_ms: 10000 });
+  state.job.status = 'failed';
+  state.job.last_error = 'LLM timeout after 60s';
+  setState('retry', state);
+  addLog('log-retry', `❌ Attempt 1 failed: LLM timeout. Next retry in 10s.`);
+}
+
+function retry_attempt2_fail() {
+  const state = getState('retry');
+  if (!state || state.job.attempt !== 1) { addLog('log-retry', '❌ Trigger attempt 1 fail first'); return; }
+  state.job.attempt = 2;
+  state.job.status = 'running';
+  state.attempts.push({ attempt: 2, error: 'Network error', next_backoff_ms: 30000 });
+  state.job.status = 'failed';
+  state.job.last_error = 'Connection reset by peer';
+  setState('retry', state);
+  addLog('log-retry', `❌ Attempt 2 failed: Network error. Next retry in 30s.`);
+}
+
+function retry_attempt3_fail() {
+  const state = getState('retry');
+  if (!state || state.job.attempt !== 2) { addLog('log-retry', '❌ Trigger attempt 2 fail first'); return; }
+  state.job.attempt = 3;
+  state.job.status = 'running';
+  state.attempts.push({ attempt: 3, error: 'LLM still unavailable', exhausted: true });
+  state.job.status = 'failed';
+  state.job.last_error = 'Max retries exhausted (3/3)';
+  state.investigation.status = 'failed';
+  setState('retry', state);
+  addLog('log-retry', `❌ Attempt 3 failed: LLM unavailable. MAX RETRIES EXHAUSTED. Manual intervention needed.`);
+}
+
+function retry_manual() {
+  const state = getState('retry');
+  if (!state || state.job.status !== 'failed' || state.investigation.status !== 'failed') { addLog('log-retry', '❌ Max retries must be exhausted first'); return; }
+  const newJobId = 'job-retry-manual-' + Math.random().toString(36).substr(2, 5);
+  state.manual_retry = { job_id: newJobId, triggered_at: new Date().toISOString(), attempt: 1 };
+  state.job_new = { id: newJobId, investigation_id: state.investigation.id, attempt: 1, status: 'pending' };
+  setState('retry', state);
+  addLog('log-retry', `🔄 Manual retry initiated. New job ${newJobId} created (attempt 1 of 3).`);
+}
+
+// Initial render
+renderState();
+</script>
+
+</body>
+</html>
