@@ -17,8 +17,10 @@ The service in `cmd/server` is a minimal remote MCP server with one tool, `whoam
 
 TLS is terminated in front of the process (reverse proxy or platform ingress). Register `BASE_URL/oauth/google/callback` as an authorized redirect URI of the Google OAuth client.
 
+Copy `.env.example` to `.env` (git-ignored), fill it in, then:
+
 ```
-go run ./cmd/server
+set -a; source .env; set +a; go run ./cmd/server
 ```
 
 The OpenBot MCP server URL is `BASE_URL/mcp`. OpenBot discovers the authorization server from the `WWW-Authenticate` challenge and the `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` documents.
