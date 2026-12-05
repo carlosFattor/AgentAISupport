@@ -155,3 +155,12 @@ func TestSecretsNeverAppearInLogs(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginLogsTheGoogleSubjectSoItCanBeListedAsAdmin(t *testing.T) {
+	e := newEnv(t)
+	e.newOpenBot().login(alice)
+
+	if want := "google_sub=" + alice.Sub; !strings.Contains(e.logs.String(), want) {
+		t.Fatalf("login log should contain %q, got:\n%s", want, e.logs.String())
+	}
+}

@@ -167,7 +167,7 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		expires:       s.cfg.Now().Add(authCodeTTL),
 	}, s.cfg.Now())
 
-	s.log.Info("user signed in", "user_id", u.ID, "role", u.Role)
+	s.log.Info("user signed in", "user_id", u.ID, "google_sub", who.subject, "role", u.Role)
 	s.redirectToClient(w, r, login.redirectURI, login.state, url.Values{"code": {code}})
 }
 

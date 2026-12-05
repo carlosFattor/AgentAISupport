@@ -27,7 +27,7 @@ The OpenBot MCP server URL is `BASE_URL/mcp`. OpenBot discovers the authorizatio
 
 ## Adding a user
 
-There is no manual step: any Google account that signs in is provisioned as USER, keyed by Google subject (not email). To make someone ADMIN, add their Google `sub` to `ADMIN_SUBJECTS` and restart. To cut a user off, deactivate them (`Server.DeactivateUser`; no admin endpoint exists in the POC).
+There is no manual step: any Google account that signs in is provisioned as USER, keyed by Google subject (not email). To make someone ADMIN, add their Google `sub` to `ADMIN_SUBJECTS` and restart; the `sub` is logged on every login (`msg="user signed in" ... google_sub=...`), so the person can sign in once and you read it from the logs. To cut a user off, deactivate them (`Server.DeactivateUser`; no admin endpoint exists in the POC).
 
 ## Automated coverage
 
