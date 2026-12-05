@@ -1,0 +1,332 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"slices"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/google/uuid"
+	"golang.org/x/oauth2"
+)
+
+const maxRegisteredClients = 1000
+
+func (s *Server) googleCallbackURL() string { return s.base + "/oauth/google/callback" }
+
+// register implements OAuth 2.0 Dynamic Client Registration (RFC 7591) for
+// public clients, which is what MCP clients such as OpenBot use.
+func (s *Server) register(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var req struct {
+		ClientName   string   `json:"client_name"`
+		RedirectURIs []string `json:"redirect_uris"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_client_metadata", "request body must be a JSON client metadata document")
+		return
+	}
+	if len(req.RedirectURIs) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_redirect_uri", "at least one redirect URI is required")
+		return
+	}
+	for _, uri := range req.RedirectURIs {
+		if !validRedirectURI(uri) {
+			writeError(w, http.StatusBadRequest, "invalid_redirect_uri", "redirect URIs must be absolute HTTPS URLs or loopback HTTP URLs without a fragment")
+			return
+		}
+	}
+
+	s.oauth.mu.Lock()
+	if len(s.oauth.clients) >= maxRegisteredClients {
+		s.oauth.mu.Unlock()
+		writeError(w, http.StatusTooManyRequests, "temporarily_unavailable", "client registration limit reached")
+		return
+	}
+	clientID := uuid.NewString()
+	s.oauth.clients[clientID] = oauthClient{redirectURIs: req.RedirectURIs}
+	s.oauth.mu.Unlock()
+
+	s.log.Info("oauth client registered", "client_id", clientID, "client_name", req.ClientName)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"client_id":                  clientID,
+		"client_name":                req.ClientName,
+		"redirect_uris":              req.RedirectURIs,
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
+		"token_endpoint_auth_method": "none",
+	})
+}
+
+func validRedirectURI(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.Fragment != "" {
+		return false
+	}
+	return u.Scheme == "https" || (u.Scheme == "http" && isLoopback(u.Hostname()))
+}
+
+// authorize validates the client's request and sends the browser to Google.
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	client, ok := s.oauth.client(q.Get("client_id"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_client", "unknown client_id")
+		return
+	}
+	redirectURI := q.Get("redirect_uri")
+	if redirectURI == "" && len(client.redirectURIs) == 1 {
+		redirectURI = client.redirectURIs[0]
+	}
+	if !slices.Contains(client.redirectURIs, redirectURI) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "redirect_uri does not match a registered redirect URI")
+		return
+	}
+
+	fail := func(code, description string) {
+		s.redirectToClient(w, r, redirectURI, q.Get("state"), url.Values{"error": {code}, "error_description": {description}})
+	}
+	switch {
+	case q.Get("response_type") != "code":
+		fail("unsupported_response_type", "only response_type=code is supported")
+		return
+	case q.Get("code_challenge") == "" || q.Get("code_challenge_method") != "S256":
+		fail("invalid_request", "PKCE with code_challenge_method=S256 is required")
+		return
+	case q.Get("resource") != "" && q.Get("resource") != s.resourceURL():
+		fail("invalid_target", "resource does not identify this MCP server")
+		return
+	}
+
+	google, err := s.googleProvider(r.Context())
+	if err != nil {
+		s.log.Error("google discovery failed", "error", err)
+		fail("temporarily_unavailable", "the identity provider is unavailable")
+		return
+	}
+
+	loginID, nonce := randomToken(), randomToken()
+	s.oauth.mu.Lock()
+	s.oauth.logins[hashToken(loginID)] = loginRequest{
+		clientID:      q.Get("client_id"),
+		redirectURI:   redirectURI,
+		state:         q.Get("state"),
+		codeChallenge: q.Get("code_challenge"),
+		nonce:         nonce,
+		expires:       s.cfg.Now().Add(loginTTL),
+	}
+	s.oauth.mu.Unlock()
+
+	http.Redirect(w, r, google.oauth.AuthCodeURL(loginID, oidc.Nonce(nonce)), http.StatusFound)
+}
+
+// googleCallback completes the Google login, provisions the user and hands the
+// client a platform authorization code. The Google tokens are discarded.
+func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
+	login, ok := s.oauth.takeLogin(r.URL.Query().Get("state"))
+	if !ok || s.cfg.Now().After(login.expires) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "unknown or expired login attempt")
+		return
+	}
+	fail := func(code, description string) {
+		s.redirectToClient(w, r, login.redirectURI, login.state, url.Values{"error": {code}, "error_description": {description}})
+	}
+	if r.URL.Query().Get("error") != "" {
+		fail("access_denied", "the Google sign-in was not completed")
+		return
+	}
+
+	google, err := s.googleProvider(r.Context())
+	if err != nil {
+		s.log.Error("google discovery failed", "error", err)
+		fail("temporarily_unavailable", "the identity provider is unavailable")
+		return
+	}
+	who, err := google.identify(r.Context(), r.URL.Query().Get("code"), login.nonce)
+	if err != nil {
+		s.log.Warn("google sign-in rejected", "error", err)
+		fail("access_denied", "the Google sign-in could not be verified")
+		return
+	}
+
+	role := roleUser
+	if slices.Contains(s.cfg.AdminSubjects, who.subject) {
+		role = roleAdmin
+	}
+	u := s.users.signIn(providerGoogle, who.subject, who.email, who.name, role)
+	if !u.Active {
+		s.log.Warn("login refused for deactivated user", "user_id", u.ID)
+		fail("access_denied", "this account is deactivated")
+		return
+	}
+
+	code := randomToken()
+	s.oauth.mu.Lock()
+	s.oauth.codes[hashToken(code)] = authCode{
+		clientID:      login.clientID,
+		redirectURI:   login.redirectURI,
+		codeChallenge: login.codeChallenge,
+		userID:        u.ID,
+		expires:       s.cfg.Now().Add(authCodeTTL),
+	}
+	s.oauth.mu.Unlock()
+
+	s.log.Info("user signed in", "user_id", u.ID, "role", u.Role)
+	s.redirectToClient(w, r, login.redirectURI, login.state, url.Values{"code": {code}})
+}
+
+func (s *Server) redirectToClient(w http.ResponseWriter, r *http.Request, redirectURI, state string, params url.Values) {
+	u, err := url.Parse(redirectURI)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid redirect_uri")
+		return
+	}
+	q := u.Query()
+	for k, v := range params {
+		q.Set(k, v[0])
+	}
+	if state != "" {
+		q.Set("state", state)
+	}
+	u.RawQuery = q.Encode()
+	http.Redirect(w, r, u.String(), http.StatusFound)
+}
+
+// token serves the authorization_code and refresh_token grants.
+func (s *Server) token(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := r.ParseForm(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "malformed form body")
+		return
+	}
+	switch r.PostForm.Get("grant_type") {
+	case "authorization_code":
+		s.codeGrant(w, r)
+	case "refresh_token":
+		s.refreshGrant(w, r)
+	default:
+		writeError(w, http.StatusBadRequest, "unsupported_grant_type", "grant_type must be authorization_code or refresh_token")
+	}
+}
+
+func (s *Server) codeGrant(w http.ResponseWriter, r *http.Request) {
+	f := r.PostForm
+	code, ok := s.oauth.takeCode(f.Get("code"))
+	switch {
+	case !ok || s.cfg.Now().After(code.expires):
+		writeError(w, http.StatusBadRequest, "invalid_grant", "the authorization code is invalid, expired or already used")
+		return
+	case code.clientID != f.Get("client_id") || code.redirectURI != f.Get("redirect_uri"):
+		writeError(w, http.StatusBadRequest, "invalid_grant", "the authorization code was issued to a different client or redirect URI")
+		return
+	case !constantTimeEqual(pkceChallenge(f.Get("code_verifier")), code.codeChallenge):
+		writeError(w, http.StatusBadRequest, "invalid_grant", "the PKCE code_verifier does not match")
+		return
+	}
+	s.respondWithTokens(w, code.clientID, code.userID)
+}
+
+func (s *Server) refreshGrant(w http.ResponseWriter, r *http.Request) {
+	f := r.PostForm
+	rec, ok := s.oauth.takeRefresh(f.Get("refresh_token"))
+	switch {
+	case !ok || s.cfg.Now().After(rec.expires):
+		writeError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is invalid, expired or already used")
+		return
+	case rec.clientID != f.Get("client_id"):
+		writeError(w, http.StatusBadRequest, "invalid_grant", "the refresh token was issued to a different client")
+		return
+	}
+	s.respondWithTokens(w, rec.clientID, rec.userID)
+}
+
+func (s *Server) respondWithTokens(w http.ResponseWriter, clientID, userID string) {
+	u, ok := s.users.get(userID)
+	if !ok || !u.Active {
+		writeError(w, http.StatusBadRequest, "invalid_grant", "this account is deactivated")
+		return
+	}
+	access, err := s.issueAccessToken(userID)
+	if err != nil {
+		s.log.Error("signing access token failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error", "could not issue a token")
+		return
+	}
+	refresh := randomToken()
+	s.oauth.mu.Lock()
+	s.oauth.refresh[hashToken(refresh)] = refreshRecord{
+		clientID: clientID,
+		userID:   userID,
+		expires:  s.cfg.Now().Add(refreshTokenTTL),
+	}
+	s.oauth.mu.Unlock()
+
+	s.log.Info("tokens issued", "user_id", userID, "client_id", clientID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token":  access,
+		"token_type":    "Bearer",
+		"expires_in":    int(accessTokenTTL.Seconds()),
+		"refresh_token": refresh,
+	})
+}
+
+type googleIdentity struct{ subject, email, name string }
+
+type googleClient struct {
+	oauth    *oauth2.Config
+	verifier *oidc.IDTokenVerifier
+}
+
+// googleProvider discovers Google lazily so the server can start while the
+// provider is unreachable; a failed discovery is retried on the next login.
+func (s *Server) googleProvider(ctx context.Context) (*googleClient, error) {
+	s.googleMu.Lock()
+	defer s.googleMu.Unlock()
+	if s.google != nil {
+		return s.google, nil
+	}
+	provider, err := oidc.NewProvider(ctx, s.cfg.GoogleIssuer)
+	if err != nil {
+		return nil, err
+	}
+	s.google = &googleClient{
+		oauth: &oauth2.Config{
+			ClientID:     s.cfg.GoogleClientID,
+			ClientSecret: s.cfg.GoogleClientSecret,
+			Endpoint:     provider.Endpoint(),
+			RedirectURL:  s.googleCallbackURL(),
+			Scopes:       []string{oidc.ScopeOpenID, "email", "profile"},
+		},
+		verifier: provider.Verifier(&oidc.Config{ClientID: s.cfg.GoogleClientID, Now: s.cfg.Now}),
+	}
+	return s.google, nil
+}
+
+func (g *googleClient) identify(ctx context.Context, code, nonce string) (googleIdentity, error) {
+	tok, err := g.oauth.Exchange(ctx, code)
+	if err != nil {
+		return googleIdentity{}, err
+	}
+	raw, _ := tok.Extra("id_token").(string)
+	if raw == "" {
+		return googleIdentity{}, errors.New("no id_token in Google response")
+	}
+	idToken, err := g.verifier.Verify(ctx, raw)
+	if err != nil {
+		return googleIdentity{}, err
+	}
+	if !constantTimeEqual(idToken.Nonce, nonce) {
+		return googleIdentity{}, errors.New("id_token nonce mismatch")
+	}
+	var claims struct {
+		Email string `json:"email"`
+		Name  string `json:"name"`
+	}
+	if err := idToken.Claims(&claims); err != nil {
+		return googleIdentity{}, err
+	}
+	return googleIdentity{subject: idToken.Subject, email: claims.Email, name: claims.Name}, nil
+}
