@@ -62,6 +62,8 @@ type fakeGoogle struct {
 	next         identity
 	codes        map[string]pendingCode
 	mutateClaims func(jwt.MapClaims)
+	// signWith, when set, signs ID tokens with a key Google does not publish.
+	signWith *rsa.PrivateKey
 }
 
 type pendingCode struct {
@@ -173,7 +175,13 @@ func (g *fakeGoogle) claimsFor(pc pendingCode) jwt.MapClaims {
 func (g *fakeGoogle) signIDToken(claims jwt.MapClaims) string {
 	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	tok.Header["kid"] = "fake-google-key"
-	s, err := tok.SignedString(g.key)
+	key := g.key
+	g.mu.Lock()
+	if g.signWith != nil {
+		key = g.signWith
+	}
+	g.mu.Unlock()
+	s, err := tok.SignedString(key)
 	if err != nil {
 		panic(err)
 	}
@@ -302,8 +310,21 @@ type pkce struct{ verifier, challenge string }
 
 func newPKCE() pkce {
 	v := randomString() + randomString()
-	sum := sha256.Sum256([]byte(v))
-	return pkce{verifier: v, challenge: base64.RawURLEncoding.EncodeToString(sum[:])}
+	return pkceFor(v)
+}
+
+func pkceFor(verifier string) pkce {
+	sum := sha256.Sum256([]byte(verifier))
+	return pkce{verifier: verifier, challenge: base64.RawURLEncoding.EncodeToString(sum[:])}
+}
+
+func mustRSAKey(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
 }
 
 // browserLogin drives /authorize through Google and returns the final redirect

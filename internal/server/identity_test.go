@@ -100,6 +100,7 @@ func TestInvalidGoogleIdentityNeverYieldsAnAuthorizationCode(t *testing.T) {
 		"wrong issuer":   func(c jwt.MapClaims) { c["iss"] = "https://evil.example.com" },
 		"expired":        func(c jwt.MapClaims) { c["exp"] = time.Now().Add(-2 * time.Hour).Unix() },
 		"wrong nonce":    func(c jwt.MapClaims) { c["nonce"] = "replayed-from-another-login" },
+		"bad signature":  nil,
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -107,6 +108,9 @@ func TestInvalidGoogleIdentityNeverYieldsAnAuthorizationCode(t *testing.T) {
 			bot := e.newOpenBot()
 			e.google.mu.Lock()
 			e.google.mutateClaims = mutate
+			if name == "bad signature" {
+				e.google.signWith = mustRSAKey(t)
+			}
 			e.google.mu.Unlock()
 
 			loc := bot.browserLogin(alice, newPKCE())

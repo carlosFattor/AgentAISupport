@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -37,7 +38,7 @@ func run(logger *slog.Logger) error {
 		Logger:             logger,
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("configuring server: %w", err)
 	}
 
 	httpServer := &http.Server{
@@ -53,7 +54,9 @@ func run(logger *slog.Logger) error {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
+		if err := httpServer.Shutdown(shutdownCtx); err != nil {
+			logger.Error("graceful shutdown failed", "error", err)
+		}
 	}()
 
 	logger.Info("listening", "addr", httpServer.Addr, "base_url", os.Getenv("BASE_URL"))
@@ -71,7 +74,7 @@ func getenv(key, fallback string) string {
 }
 
 func splitList(s string) []string {
-	var out []string
+	out := []string{}
 	for _, part := range strings.Split(s, ",") {
 		if part = strings.TrimSpace(part); part != "" {
 			out = append(out, part)

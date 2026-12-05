@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,8 +13,6 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 )
-
-const maxRegisteredClients = 1000
 
 func (s *Server) googleCallbackURL() string { return s.base + "/oauth/google/callback" }
 
@@ -40,17 +39,13 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.oauth.mu.Lock()
-	if len(s.oauth.clients) >= maxRegisteredClients {
-		s.oauth.mu.Unlock()
+	clientID := uuid.NewString()
+	if !s.oauth.addClient(clientID, oauthClient{redirectURIs: req.RedirectURIs}) {
 		writeError(w, http.StatusTooManyRequests, "temporarily_unavailable", "client registration limit reached")
 		return
 	}
-	clientID := uuid.NewString()
-	s.oauth.clients[clientID] = oauthClient{redirectURIs: req.RedirectURIs}
-	s.oauth.mu.Unlock()
 
-	s.log.Info("oauth client registered", "client_id", clientID, "client_name", req.ClientName)
+	s.log.Info("oauth client registered", "client_id", clientID)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"client_id":                  clientID,
 		"client_name":                req.ClientName,
@@ -63,10 +58,12 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 
 func validRedirectURI(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.Fragment != "" {
+	if err != nil {
 		return false
 	}
-	return u.Scheme == "https" || (u.Scheme == "http" && isLoopback(u.Hostname()))
+	absolute := u.Host != "" && u.Fragment == ""
+	secure := u.Scheme == "https" || (u.Scheme == "http" && isLoopback(u.Hostname()))
+	return absolute && secure
 }
 
 // authorize validates the client's request and sends the browser to Google.
@@ -109,16 +106,14 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	loginID, nonce := randomToken(), randomToken()
-	s.oauth.mu.Lock()
-	s.oauth.logins[hashToken(loginID)] = loginRequest{
+	s.oauth.putLogin(loginID, loginRequest{
 		clientID:      q.Get("client_id"),
 		redirectURI:   redirectURI,
 		state:         q.Get("state"),
 		codeChallenge: q.Get("code_challenge"),
 		nonce:         nonce,
 		expires:       s.cfg.Now().Add(loginTTL),
-	}
-	s.oauth.mu.Unlock()
+	}, s.cfg.Now())
 
 	http.Redirect(w, r, google.oauth.AuthCodeURL(loginID, oidc.Nonce(nonce)), http.StatusFound)
 }
@@ -164,15 +159,13 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	code := randomToken()
-	s.oauth.mu.Lock()
-	s.oauth.codes[hashToken(code)] = authCode{
+	s.oauth.putCode(code, authCode{
 		clientID:      login.clientID,
 		redirectURI:   login.redirectURI,
 		codeChallenge: login.codeChallenge,
 		userID:        u.ID,
 		expires:       s.cfg.Now().Add(authCodeTTL),
-	}
-	s.oauth.mu.Unlock()
+	}, s.cfg.Now())
 
 	s.log.Info("user signed in", "user_id", u.ID, "role", u.Role)
 	s.redirectToClient(w, r, login.redirectURI, login.state, url.Values{"code": {code}})
@@ -215,14 +208,18 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 func (s *Server) codeGrant(w http.ResponseWriter, r *http.Request) {
 	f := r.PostForm
 	code, ok := s.oauth.takeCode(f.Get("code"))
+	verifier := f.Get("code_verifier")
+	verifierInBounds := len(verifier) >= minVerifierLen && len(verifier) <= maxVerifierLen
 	switch {
 	case !ok || s.cfg.Now().After(code.expires):
-		writeError(w, http.StatusBadRequest, "invalid_grant", "the authorization code is invalid, expired or already used")
+		writeError(w, http.StatusBadRequest, "invalid_grant",
+			"the authorization code is invalid, expired or already used")
 		return
 	case code.clientID != f.Get("client_id") || code.redirectURI != f.Get("redirect_uri"):
-		writeError(w, http.StatusBadRequest, "invalid_grant", "the authorization code was issued to a different client or redirect URI")
+		writeError(w, http.StatusBadRequest, "invalid_grant",
+			"the authorization code was issued to a different client or redirect URI")
 		return
-	case !constantTimeEqual(pkceChallenge(f.Get("code_verifier")), code.codeChallenge):
+	case !verifierInBounds || !constantTimeEqual(pkceChallenge(verifier), code.codeChallenge):
 		writeError(w, http.StatusBadRequest, "invalid_grant", "the PKCE code_verifier does not match")
 		return
 	}
@@ -234,10 +231,15 @@ func (s *Server) refreshGrant(w http.ResponseWriter, r *http.Request) {
 	rec, ok := s.oauth.takeRefresh(f.Get("refresh_token"))
 	switch {
 	case !ok || s.cfg.Now().After(rec.expires):
-		writeError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is invalid, expired or already used")
+		// A rotated token being replayed looks the same as a bogus one here;
+		// logging it keeps possible theft visible to operators.
+		s.log.Warn("refresh token rejected: unknown, expired or already used", "client_id", f.Get("client_id"))
+		writeError(w, http.StatusBadRequest, "invalid_grant",
+			"the refresh token is invalid, expired or already used")
 		return
 	case rec.clientID != f.Get("client_id"):
-		writeError(w, http.StatusBadRequest, "invalid_grant", "the refresh token was issued to a different client")
+		writeError(w, http.StatusBadRequest, "invalid_grant",
+			"the refresh token was issued to a different client")
 		return
 	}
 	s.respondWithTokens(w, rec.clientID, rec.userID)
@@ -256,13 +258,11 @@ func (s *Server) respondWithTokens(w http.ResponseWriter, clientID, userID strin
 		return
 	}
 	refresh := randomToken()
-	s.oauth.mu.Lock()
-	s.oauth.refresh[hashToken(refresh)] = refreshRecord{
+	s.oauth.putRefresh(refresh, refreshRecord{
 		clientID: clientID,
 		userID:   userID,
 		expires:  s.cfg.Now().Add(refreshTokenTTL),
-	}
-	s.oauth.mu.Unlock()
+	}, s.cfg.Now())
 
 	s.log.Info("tokens issued", "user_id", userID, "client_id", clientID)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -290,7 +290,7 @@ func (s *Server) googleProvider(ctx context.Context) (*googleClient, error) {
 	}
 	provider, err := oidc.NewProvider(ctx, s.cfg.GoogleIssuer)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("discovering google provider: %w", err)
 	}
 	s.google = &googleClient{
 		oauth: &oauth2.Config{
@@ -308,7 +308,7 @@ func (s *Server) googleProvider(ctx context.Context) (*googleClient, error) {
 func (g *googleClient) identify(ctx context.Context, code, nonce string) (googleIdentity, error) {
 	tok, err := g.oauth.Exchange(ctx, code)
 	if err != nil {
-		return googleIdentity{}, err
+		return googleIdentity{}, fmt.Errorf("exchanging google code: %w", err)
 	}
 	raw, _ := tok.Extra("id_token").(string)
 	if raw == "" {
@@ -316,7 +316,7 @@ func (g *googleClient) identify(ctx context.Context, code, nonce string) (google
 	}
 	idToken, err := g.verifier.Verify(ctx, raw)
 	if err != nil {
-		return googleIdentity{}, err
+		return googleIdentity{}, fmt.Errorf("verifying google id_token: %w", err)
 	}
 	if !constantTimeEqual(idToken.Nonce, nonce) {
 		return googleIdentity{}, errors.New("id_token nonce mismatch")
@@ -326,7 +326,7 @@ func (g *googleClient) identify(ctx context.Context, code, nonce string) (google
 		Name  string `json:"name"`
 	}
 	if err := idToken.Claims(&claims); err != nil {
-		return googleIdentity{}, err
+		return googleIdentity{}, fmt.Errorf("reading google id_token claims: %w", err)
 	}
 	return googleIdentity{subject: idToken.Subject, email: claims.Email, name: claims.Name}, nil
 }

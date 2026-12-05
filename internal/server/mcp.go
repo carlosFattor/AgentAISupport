@@ -29,7 +29,10 @@ func (s *Server) mcpHandler() http.Handler {
 		u, _ := ctx.Value(userCtxKey{}).(user)
 		return nil, whoamiOutput{UserID: u.ID, DisplayName: u.Name, Email: u.Email, Role: u.Role}, nil
 	})
-	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true})
+	handler := mcp.NewStreamableHTTPHandler(
+		func(*http.Request) *mcp.Server { return srv },
+		&mcp.StreamableHTTPOptions{Stateless: true},
+	)
 	return s.requireBearer(handler)
 }
 
@@ -38,11 +41,13 @@ func (s *Server) mcpHandler() http.Handler {
 func (s *Server) requireBearer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scheme, token, found := strings.Cut(r.Header.Get("Authorization"), " ")
-		if !found || !strings.EqualFold(scheme, "Bearer") || strings.TrimSpace(token) == "" {
+		token = strings.TrimSpace(token)
+		isBearer := found && strings.EqualFold(scheme, "Bearer")
+		if !isBearer || token == "" {
 			s.challenge(w, "", "a bearer access token is required")
 			return
 		}
-		userID, err := s.verifyAccessToken(strings.TrimSpace(token))
+		userID, err := s.verifyAccessToken(token)
 		if err != nil {
 			s.log.Info("access token rejected", "reason", err.Error())
 			s.challenge(w, "invalid_token", err.Error())

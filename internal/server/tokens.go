@@ -19,6 +19,11 @@ const (
 	refreshTokenTTL = 7 * 24 * time.Hour
 	authCodeTTL     = 10 * time.Minute
 	loginTTL        = 10 * time.Minute
+
+	maxRegisteredClients = 1000
+	// RFC 7636 section 4.1 bounds on the PKCE code_verifier length.
+	minVerifierLen = 43
+	maxVerifierLen = 128
 )
 
 var (
@@ -158,4 +163,55 @@ func (o *oauthState) takeRefresh(token string) (refreshRecord, bool) {
 	r, ok := o.refresh[hashToken(token)]
 	delete(o.refresh, hashToken(token))
 	return r, ok
+}
+
+func (o *oauthState) putLogin(id string, l loginRequest, now time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.purgeExpired(now)
+	o.logins[hashToken(id)] = l
+}
+
+func (o *oauthState) putCode(code string, c authCode, now time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.purgeExpired(now)
+	o.codes[hashToken(code)] = c
+}
+
+func (o *oauthState) putRefresh(token string, r refreshRecord, now time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.purgeExpired(now)
+	o.refresh[hashToken(token)] = r
+}
+
+// addClient registers a client unless the registration cap is reached.
+func (o *oauthState) addClient(id string, c oauthClient) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.clients) >= maxRegisteredClients {
+		return false
+	}
+	o.clients[id] = c
+	return true
+}
+
+// purgeExpired drops records nobody consumed in time; the caller holds o.mu.
+func (o *oauthState) purgeExpired(now time.Time) {
+	for k, l := range o.logins {
+		if now.After(l.expires) {
+			delete(o.logins, k)
+		}
+	}
+	for k, c := range o.codes {
+		if now.After(c.expires) {
+			delete(o.codes, k)
+		}
+	}
+	for k, r := range o.refresh {
+		if now.After(r.expires) {
+			delete(o.refresh, k)
+		}
+	}
 }

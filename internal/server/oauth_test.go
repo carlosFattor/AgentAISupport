@@ -25,6 +25,16 @@ func TestAuthorizationCodeIsBoundToPKCEAndSingleUse(t *testing.T) {
 		}
 	})
 
+	t.Run("code verifier outside the RFC 7636 length bounds", func(t *testing.T) {
+		for _, verifier := range []string{"too-short", strings.Repeat("a", 129)} {
+			p := pkceFor(verifier)
+			code := bot.browserLogin(alice, p).Query().Get("code")
+			if status, body := bot.exchangeCode(code, p.verifier); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+				t.Errorf("verifier of %d chars: %d %v, want 400 invalid_grant", len(verifier), status, body)
+			}
+		}
+	})
+
 	t.Run("code reuse", func(t *testing.T) {
 		p := newPKCE()
 		code := bot.browserLogin(alice, p).Query().Get("code")

@@ -118,7 +118,8 @@ func validateBaseURL(raw string) (string, error) {
 	if err != nil || u.Host == "" {
 		return "", fmt.Errorf("invalid base URL %q", raw)
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopback(u.Hostname())) {
+	secure := u.Scheme == "https" || (u.Scheme == "http" && isLoopback(u.Hostname()))
+	if !secure {
 		return "", errors.New("base URL must be HTTPS unless it points at a loopback host")
 	}
 	return strings.TrimRight(raw, "/"), nil
