@@ -47,7 +47,7 @@ There is no manual step: any Google account that signs in is provisioned as USER
 - [x] Two different people sign in with their own Google accounts and `whoami` returns each one's own identity. *(2026-12-05, localhost: two users signed in via Google, dynamic client registration and PKCE, and each got their own identity.)*
 - [x] Neither can act with the other's identity or tokens, including on a shared OpenBot installation. *(2026-12-05: after switching accounts on the same OpenBot installation, `whoami` returned the second user's own identity and a different platform id, with no trace of the first. Token-level isolation is also covered by automated tests.)*
 - [x] An expired access token is rejected and OpenBot refreshes without a new login. *(2026-12-05, localhost with `ACCESS_TOKEN_TTL=60s`: after the access token expired, OpenBot renewed it and `whoami` kept working.)*
-- [ ] Review of the OpenBot PolyForm Noncommercial license against the intended internal use.
+- [x] Review of the OpenBot PolyForm Noncommercial license against the intended use. *(Owner's decision, 2026-12-05: the project is personal development and will not be commercialized, so the noncommercial license is accepted. Revisit if that ever changes.)*
 
 ## POC report (fill in after the manual run)
 
@@ -58,5 +58,5 @@ Partial, from the local run on 2026-12-05:
 
 - OpenBot version and how its MCP/OAuth configuration is stored and shared between users:
 - Limitations found:
-- License conclusion:
+- License conclusion: personal, non-commercial use; accepted by the owner (see the checklist).
 - **Gate decision (go / no-go):**
