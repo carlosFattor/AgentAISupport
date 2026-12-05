@@ -33,6 +33,12 @@ There is no manual step: any Google account that signs in is provisioned as USER
 
 `go test ./...` exercises the seam OpenBot uses (MCP over Streamable HTTP plus the OAuth endpoints) against a fake Google: the full PKCE flow, two-user isolation, expired/forged/wrong-audience tokens, refresh rotation and reuse, deactivation, provisioning rules and secret-free logs.
 
+## Running OpenBot in Docker (findings from the OpenBot source, unverified end to end)
+
+- OpenBot only accepts OAuth endpoints over HTTPS or `http://` on loopback. Inside a bridge-network container `localhost` is the container, and `host.docker.internal` or a LAN IP is refused. For a localhost test use `docker run --network host ...` (Linux), or use a public HTTPS tunnel for `BASE_URL`.
+- The container has no screen and publishes no port; sign-in needs a browser, so the desktop app on the same machine is the simplest route for the first test.
+- OpenBot uses a loopback redirect URI with an ephemeral port. The server matches loopback redirects ignoring port and loopback host name (RFC 8252 section 7.3).
+
 ## Manual acceptance (requires the real OpenBot and two real people)
 
 - [ ] OpenBot connects to `BASE_URL/mcp` over HTTPS.

@@ -134,3 +134,53 @@ func TestClientRegistrationRejectsUnsafeRedirectURIs(t *testing.T) {
 		}
 	}
 }
+
+// Native clients such as OpenBot register a loopback redirect and then use an
+// ephemeral port, which RFC 8252 section 7.3 says the server must accept.
+func TestLoopbackRedirectMatchesRegisteredURIIgnoringPort(t *testing.T) {
+	t.Run("any port on the registered loopback redirect", func(t *testing.T) {
+		e := newEnv(t)
+		bot := e.registerOpenBot("http://127.0.0.1/callback")
+		bot.redirectURI = "http://127.0.0.1:53211/callback"
+		if got := e.whoami(bot.login(alice).Access); got.DisplayName != "Alice" {
+			t.Fatalf("whoami = %+v, want Alice", got)
+		}
+	})
+
+	t.Run("localhost and 127.0.0.1 are interchangeable", func(t *testing.T) {
+		e := newEnv(t)
+		bot := e.registerOpenBot("http://127.0.0.1:8765/callback")
+		bot.redirectURI = "http://localhost:8765/callback"
+		if got := e.whoami(bot.login(alice).Access); got.DisplayName != "Alice" {
+			t.Fatalf("whoami = %+v, want Alice", got)
+		}
+	})
+
+	for name, redirect := range map[string]string{
+		"different path":      "http://127.0.0.1:53211/elsewhere",
+		"non-loopback host":   "http://192.168.1.10:53211/callback",
+		"https on loopback":   "https://127.0.0.1:53211/callback",
+		"loopback prefix tld": "http://127.0.0.1.evil.example.com:53211/callback",
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			e := newEnv(t)
+			bot := e.registerOpenBot("http://127.0.0.1/callback")
+			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			q := url.Values{
+				"response_type":         {"code"},
+				"client_id":             {bot.clientID},
+				"redirect_uri":          {redirect},
+				"code_challenge":        {newPKCE().challenge},
+				"code_challenge_method": {"S256"},
+			}
+			resp, err := client.Get(e.ts.URL + "/authorize?" + q.Encode())
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest || resp.Header.Get("Location") != "" {
+				t.Errorf("status=%d location=%q, want 400 and no redirect", resp.StatusCode, resp.Header.Get("Location"))
+			}
+		})
+	}
+}

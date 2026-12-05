@@ -274,6 +274,9 @@ func (e *env) getJSON(url string) map[string]any {
 type openBot struct {
 	e        *env
 	clientID string
+	// redirectURI is what the client sends to /authorize and /token. It
+	// defaults to the registered URI; tests change it to model loopback ports.
+	redirectURI string
 }
 
 type tokens struct {
@@ -283,11 +286,13 @@ type tokens struct {
 	Expires int    `json:"expires_in"`
 }
 
-func (e *env) newOpenBot() *openBot {
+func (e *env) newOpenBot() *openBot { return e.registerOpenBot(botRedirectURI) }
+
+func (e *env) registerOpenBot(redirectURI string) *openBot {
 	e.t.Helper()
 	body, _ := json.Marshal(map[string]any{
 		"client_name":                "OpenBot",
-		"redirect_uris":              []string{botRedirectURI},
+		"redirect_uris":              []string{redirectURI},
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
 		"token_endpoint_auth_method": "none",
@@ -303,7 +308,7 @@ func (e *env) newOpenBot() *openBot {
 	if resp.StatusCode != http.StatusCreated || json.NewDecoder(resp.Body).Decode(&out) != nil || out.ClientID == "" {
 		e.t.Fatalf("client registration failed: status %d", resp.StatusCode)
 	}
-	return &openBot{e: e, clientID: out.ClientID}
+	return &openBot{e: e, clientID: out.ClientID, redirectURI: redirectURI}
 }
 
 type pkce struct{ verifier, challenge string }
@@ -335,7 +340,7 @@ func (b *openBot) browserLogin(who identity, p pkce) *url.URL {
 	q := url.Values{
 		"response_type":         {"code"},
 		"client_id":             {b.clientID},
-		"redirect_uri":          {botRedirectURI},
+		"redirect_uri":          {b.redirectURI},
 		"state":                 {"bot-state"},
 		"code_challenge":        {p.challenge},
 		"code_challenge_method": {"S256"},
@@ -353,7 +358,7 @@ func (b *openBot) browserLogin(who identity, p pkce) *url.URL {
 		if err != nil {
 			b.e.t.Fatalf("GET %s: status %d without redirect", next, resp.StatusCode)
 		}
-		if strings.HasPrefix(loc.String(), botRedirectURI) {
+		if strings.HasPrefix(loc.String(), b.redirectURI) {
 			return loc
 		}
 		next = loc.String()
@@ -380,7 +385,7 @@ func (b *openBot) exchangeCode(code, verifier string) (int, map[string]any) {
 		"grant_type":    {"authorization_code"},
 		"client_id":     {b.clientID},
 		"code":          {code},
-		"redirect_uri":  {botRedirectURI},
+		"redirect_uri":  {b.redirectURI},
 		"code_verifier": {verifier},
 	})
 }

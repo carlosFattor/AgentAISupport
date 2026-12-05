@@ -56,6 +56,34 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// redirectRegistered reports whether the requested redirect URI was registered
+// by the client. Loopback HTTP redirects match ignoring the port and the
+// loopback host name, because native clients pick an ephemeral port at
+// runtime (RFC 8252 section 7.3); every other URI must match exactly.
+func redirectRegistered(registered []string, requested string) bool {
+	if slices.Contains(registered, requested) {
+		return true
+	}
+	want, ok := loopbackRedirectTarget(requested)
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(registered, func(r string) bool {
+		got, ok := loopbackRedirectTarget(r)
+		return ok && got == want
+	})
+}
+
+// loopbackRedirectTarget returns the path and query of an HTTP loopback
+// redirect URI, which is what identifies it once host and port are ignored.
+func loopbackRedirectTarget(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || !isLoopback(u.Hostname()) {
+		return "", false
+	}
+	return u.EscapedPath() + "?" + u.RawQuery, true
+}
+
 func validRedirectURI(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -78,7 +106,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	if redirectURI == "" && len(client.redirectURIs) == 1 {
 		redirectURI = client.redirectURIs[0]
 	}
-	if !slices.Contains(client.redirectURIs, redirectURI) {
+	if !redirectRegistered(client.redirectURIs, redirectURI) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "redirect_uri does not match a registered redirect URI")
 		return
 	}
