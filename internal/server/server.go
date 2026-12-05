@@ -34,6 +34,10 @@ type Config struct {
 	// which invalidates all tokens on restart.
 	SigningKey []byte
 
+	// AccessTokenTTL is the access token lifetime; defaults to one hour.
+	// Short values are for exercising token renewal during manual tests.
+	AccessTokenTTL time.Duration
+
 	// Now is the clock; defaults to time.Now.
 	Now func() time.Time
 	// Logger defaults to a discarding logger.
@@ -65,6 +69,12 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.AccessTokenTTL < 0 {
+		return nil, errors.New("access token lifetime must not be negative")
+	}
+	if cfg.AccessTokenTTL == 0 {
+		cfg.AccessTokenTTL = defaultAccessTokenTTL
 	}
 	logger := cfg.Logger
 	if logger == nil {

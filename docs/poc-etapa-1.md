@@ -14,6 +14,7 @@ The service in `cmd/server` is a minimal remote MCP server with one tool, `whoam
 | `ADMIN_SUBJECTS` | no | Comma-separated Google `sub` values that get ADMIN. Everyone else is USER. |
 | `SIGNING_KEY` | no | Access-token signing secret. Random per start when empty. |
 | `LISTEN_ADDR` | no | Defaults to `:8080`. |
+| `ACCESS_TOKEN_TTL` | no | Access-token lifetime as a Go duration, default `1h`. Use e.g. `60s` to watch OpenBot renew its token. |
 
 TLS is terminated in front of the process (reverse proxy or platform ingress). Register `BASE_URL/oauth/google/callback` as an authorized redirect URI of the Google OAuth client.
 

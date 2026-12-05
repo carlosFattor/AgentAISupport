@@ -296,7 +296,7 @@ func (s *Server) respondWithTokens(w http.ResponseWriter, clientID, userID strin
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token":  access,
 		"token_type":    "Bearer",
-		"expires_in":    int(accessTokenTTL.Seconds()),
+		"expires_in":    int(s.cfg.AccessTokenTTL.Seconds()),
 		"refresh_token": refresh,
 	})
 }

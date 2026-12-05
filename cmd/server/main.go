@@ -28,6 +28,10 @@ func main() {
 }
 
 func run(logger *slog.Logger) error {
+	accessTTL, err := parseOptionalDuration("ACCESS_TOKEN_TTL")
+	if err != nil {
+		return err
+	}
 	srv, err := server.New(server.Config{
 		BaseURL:            os.Getenv("BASE_URL"),
 		GoogleIssuer:       getenv("GOOGLE_ISSUER", "https://accounts.google.com"),
@@ -35,6 +39,7 @@ func run(logger *slog.Logger) error {
 		GoogleClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
 		AdminSubjects:      splitList(os.Getenv("ADMIN_SUBJECTS")),
 		SigningKey:         []byte(os.Getenv("SIGNING_KEY")),
+		AccessTokenTTL:     accessTTL,
 		Logger:             logger,
 	})
 	if err != nil {
@@ -71,6 +76,18 @@ func getenv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func parseOptionalDuration(key string) (time.Duration, error) {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("parsing %s: %w", key, err)
+	}
+	return d, nil
 }
 
 func splitList(s string) []string {

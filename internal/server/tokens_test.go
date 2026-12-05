@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"encoding/json"
+	"github.com/carlosFattor/AgentAISupport/internal/server"
 	"net/http"
 	"strings"
 	"testing"
@@ -146,4 +147,22 @@ func TestRefreshTokenCannotBeUsedByAnotherClient(t *testing.T) {
 	if status != http.StatusBadRequest || body["error"] != "invalid_grant" {
 		t.Fatalf("cross-client refresh = %d %v, want 400 invalid_grant", status, body)
 	}
+}
+
+func TestAccessTokenLifetimeIsConfigurable(t *testing.T) {
+	e := newEnv(t, func(c *server.Config) { c.AccessTokenTTL = time.Minute })
+	bot := e.newOpenBot()
+	tk := bot.login(alice)
+
+	if tk.Expires != 60 {
+		t.Fatalf("expires_in = %d, want 60", tk.Expires)
+	}
+	e.whoami(tk.Access)
+
+	e.clock.Advance(61 * time.Second)
+	resp := e.rawMCP(tk.Access)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 once the short lifetime has passed", resp.StatusCode)
+	}
+	resp.Body.Close()
 }

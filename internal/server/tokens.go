@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	accessTokenTTL  = time.Hour
-	refreshTokenTTL = 7 * 24 * time.Hour
-	authCodeTTL     = 10 * time.Minute
-	loginTTL        = 10 * time.Minute
+	defaultAccessTokenTTL = time.Hour
+	refreshTokenTTL       = 7 * 24 * time.Hour
+	authCodeTTL           = 10 * time.Minute
+	loginTTL              = 10 * time.Minute
 
 	maxRegisteredClients = 1000
 	// RFC 7636 section 4.1 bounds on the PKCE code_verifier length.
@@ -61,7 +61,7 @@ func (s *Server) issueAccessToken(userID string) (string, error) {
 		Subject:   userID,
 		Audience:  jwt.ClaimStrings{s.resourceURL()},
 		IssuedAt:  jwt.NewNumericDate(now),
-		ExpiresAt: jwt.NewNumericDate(now.Add(accessTokenTTL)),
+		ExpiresAt: jwt.NewNumericDate(now.Add(s.cfg.AccessTokenTTL)),
 		ID:        uuid.NewString(),
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.signingKey)
