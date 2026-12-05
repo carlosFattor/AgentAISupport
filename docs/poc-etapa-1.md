@@ -42,7 +42,7 @@ There is no manual step: any Google account that signs in is provisioned as USER
 
 ## Manual acceptance (requires the real OpenBot and two real people)
 
-- [ ] OpenBot connects to `BASE_URL/mcp` over HTTPS. *(Validated only on `http://localhost:8080`; HTTPS pending.)*
+- [ ] OpenBot connects to `BASE_URL/mcp` over HTTPS. *(Skipped by the owner's decision on 2026-12-05; only validated on `http://localhost:8080`. To be exercised when the platform is first deployed.)*
 - [x] `whoami` is discovered and runs. *(2026-12-05, OpenBot desktop v0.85.0 on Linux, one user.)*
 - [x] Two different people sign in with their own Google accounts and `whoami` returns each one's own identity. *(2026-12-05, localhost: two users signed in via Google, dynamic client registration and PKCE, and each got their own identity.)*
 - [x] Neither can act with the other's identity or tokens, including on a shared OpenBot installation. *(2026-12-05: after switching accounts on the same OpenBot installation, `whoami` returned the second user's own identity and a different platform id, with no trace of the first. Token-level isolation is also covered by automated tests.)*
@@ -56,7 +56,7 @@ Partial, from the local run on 2026-12-05:
 - OpenBot desktop v0.85.0 (AppImage) discovered the OAuth server from the 401 challenge, registered itself dynamically and completed Authorization Code + PKCE with a loopback redirect. The server had to accept loopback redirects ignoring the port (RFC 8252 section 7.3).
 - OpenBot only accepts OAuth endpoints over HTTPS or loopback HTTP, so Docker with the default bridge network cannot reach `localhost` on the host; `--network host` fails on a desktop host that already has display `:0`.
 
-- OpenBot version and how its MCP/OAuth configuration is stored and shared between users:
-- Limitations found:
+- OpenBot version and how its MCP/OAuth configuration is stored and shared between users: v0.85.0 desktop. The MCP server is added per OpenBot installation (Settings, custom MCP, HTTP transport) and each sign-in belongs to the account that signed in; switching accounts on the same installation gave the new user's own identity.
+- Limitations found: HTTPS not exercised (see checklist); the OpenBot Docker image cannot reach a host `localhost` server without `--network host`, which fails on a desktop host with display `:0`; users and tokens are in memory, so a restart logs everyone out; no admin endpoint to deactivate a user.
 - License conclusion: personal, non-commercial use; accepted by the owner (see the checklist).
-- **Gate decision (go / no-go):**
+- **Gate decision (go / no-go):** **GO** for Etapa 2 (2026-12-05). Per-user Google sign-in, OpenBot MCP discovery and OAuth, two-user isolation and token renewal all worked end to end locally. The HTTPS check was knowingly deferred.
