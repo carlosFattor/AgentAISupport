@@ -41,14 +41,19 @@ There is no manual step: any Google account that signs in is provisioned as USER
 
 ## Manual acceptance (requires the real OpenBot and two real people)
 
-- [ ] OpenBot connects to `BASE_URL/mcp` over HTTPS.
-- [ ] `whoami` is discovered and runs.
-- [ ] Two different people sign in with their own Google accounts and `whoami` returns each one's own identity.
+- [ ] OpenBot connects to `BASE_URL/mcp` over HTTPS. *(Validated only on `http://localhost:8080`; HTTPS pending.)*
+- [x] `whoami` is discovered and runs. *(2026-12-05, OpenBot desktop v0.85.0 on Linux, one user.)*
+- [ ] Two different people sign in with their own Google accounts and `whoami` returns each one's own identity. *(First user done: Google sign-in, dynamic client registration, PKCE and `whoami` returned the right name, email, `USER` role and platform id. Second user pending.)*
 - [ ] Neither can act with the other's identity or tokens, including on a shared OpenBot installation.
 - [ ] An expired access token is rejected and OpenBot refreshes without a new login.
 - [ ] Review of the OpenBot PolyForm Noncommercial license against the intended internal use.
 
 ## POC report (fill in after the manual run)
+
+Partial, from the local run on 2026-12-05:
+
+- OpenBot desktop v0.85.0 (AppImage) discovered the OAuth server from the 401 challenge, registered itself dynamically and completed Authorization Code + PKCE with a loopback redirect. The server had to accept loopback redirects ignoring the port (RFC 8252 section 7.3).
+- OpenBot only accepts OAuth endpoints over HTTPS or loopback HTTP, so Docker with the default bridge network cannot reach `localhost` on the host; `--network host` fails on a desktop host that already has display `:0`.
 
 - OpenBot version and how its MCP/OAuth configuration is stored and shared between users:
 - Limitations found:
