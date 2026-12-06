@@ -307,13 +307,7 @@ func (s *Server) requireBearer(next http.Handler) http.Handler {
 			return
 		case errors.Is(err, identity.ErrInactive):
 			s.log.Info("request refused for deactivated user", "user_id", u.ID)
-			s.record(r.Context(), audit.Entry{
-				ActorUserID:  u.ID,
-				Action:       audit.ActionRequestRefused,
-				ResourceType: audit.ResourceUser,
-				ResourceID:   u.ID,
-				Details:      map[string]any{"reason": "deactivated"},
-			})
+			s.recordUserEvent(r.Context(), audit.ActionRequestRefused, u.ID, map[string]any{"reason": reasonDeactivated})
 			writeError(w, http.StatusForbidden, "access_denied", "this account is deactivated")
 			return
 		case err != nil:

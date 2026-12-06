@@ -21,6 +21,10 @@ import (
 const (
 	providerGoogle = "google"
 
+	// reasonDeactivated is the audit reason for anything refused because the
+	// account is deactivated.
+	reasonDeactivated = "deactivated"
+
 	// googleDiscoveryTimeout bounds the lookup done while holding the lock, so
 	// a slow Google cannot stall every login for long.
 	googleDiscoveryTimeout = 10 * time.Second
@@ -226,13 +230,8 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, identity.ErrInactive):
 		s.log.Warn("login refused for deactivated user")
-		s.record(r.Context(), audit.Entry{
-			ActorUserID:  u.ID,
-			Action:       audit.ActionLoginRefused,
-			ResourceType: audit.ResourceUser,
-			ResourceID:   u.ID,
-			Details:      map[string]any{"client_id": login.ClientID, "reason": "deactivated"},
-		})
+		s.recordUserEvent(r.Context(), audit.ActionLoginRefused, u.ID,
+			map[string]any{"client_id": login.ClientID, "reason": reasonDeactivated})
 		fail("access_denied", "this account is deactivated")
 		return
 	case err != nil:
@@ -255,13 +254,8 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.record(r.Context(), audit.Entry{
-		ActorUserID:  u.ID,
-		Action:       audit.ActionLogin,
-		ResourceType: audit.ResourceUser,
-		ResourceID:   u.ID,
-		Details:      map[string]any{"client_id": login.ClientID, "role": string(u.Role)},
-	})
+	s.recordUserEvent(r.Context(), audit.ActionLogin, u.ID,
+		map[string]any{"client_id": login.ClientID, "role": string(u.Role)})
 	s.log.Info("user signed in", "user_id", u.ID, "google_sub", who.subject, "role", u.Role)
 	s.redirectToClient(w, r, login.RedirectURI, login.State, url.Values{"code": {code}})
 }
@@ -363,13 +357,8 @@ func (s *Server) respondWithTokens(w http.ResponseWriter, ctx context.Context, g
 			if grant == grantRefresh {
 				refused = audit.ActionTokenRefreshRefused
 			}
-			s.record(ctx, audit.Entry{
-				ActorUserID:  user.ID,
-				Action:       refused,
-				ResourceType: audit.ResourceUser,
-				ResourceID:   user.ID,
-				Details:      map[string]any{"client_id": clientID, "reason": "deactivated"},
-			})
+			s.recordUserEvent(ctx, refused, user.ID,
+				map[string]any{"client_id": clientID, "reason": reasonDeactivated})
 			writeError(w, http.StatusBadRequest, "invalid_grant", "this account is deactivated")
 			return
 		case errors.Is(err, identity.ErrNotFound):
@@ -396,13 +385,7 @@ func (s *Server) respondWithTokens(w http.ResponseWriter, ctx context.Context, g
 	}
 
 	if grant == grantRefresh {
-		s.record(ctx, audit.Entry{
-			ActorUserID:  userID,
-			Action:       audit.ActionTokenRefresh,
-			ResourceType: audit.ResourceUser,
-			ResourceID:   userID,
-			Details:      map[string]any{"client_id": clientID},
-		})
+		s.recordUserEvent(ctx, audit.ActionTokenRefresh, userID, map[string]any{"client_id": clientID})
 	}
 	s.log.Info("tokens issued", "user_id", userID, "client_id", clientID)
 	writeJSON(w, http.StatusOK, map[string]any{

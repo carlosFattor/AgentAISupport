@@ -153,9 +153,11 @@ func (s *Service) List(ctx context.Context, actorID string, q Query) (Page, erro
 func (s *Service) filterFor(q Query) (Filter, int, error) {
 	f := Filter{Since: s.now().Add(-Retention), UserID: q.UserID, Action: q.Action, From: q.From, To: q.To}
 	if q.UserID != "" {
-		if _, err := uuid.Parse(q.UserID); err != nil {
+		id, err := uuid.Parse(q.UserID)
+		if err != nil {
 			return Filter{}, 0, fmt.Errorf("%w: user_id must be a valid user id", identity.ErrInvalidArgument)
 		}
+		f.UserID = id.String() // canonical form, so it also matches the text stored as resource id
 	}
 	if q.Action != "" && !actionPattern.MatchString(q.Action) {
 		return Filter{}, 0, fmt.Errorf("%w: action must be lowercase words joined by underscores", identity.ErrInvalidArgument)

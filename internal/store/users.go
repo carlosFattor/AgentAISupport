@@ -47,7 +47,8 @@ func (s *Store) SignIn(ctx context.Context, in identity.SignInInput) (identity.U
 		in.Provider, in.Subject).Scan(&userID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		if err := s.createUser(ctx, tx, in, &userID); err != nil {
+		userID, err = createUser(ctx, tx, in)
+		if err != nil {
 			return identity.User{}, err
 		}
 	case err != nil:
@@ -61,7 +62,7 @@ func (s *Store) SignIn(ctx context.Context, in identity.SignInInput) (identity.U
 	}
 
 	if in.ForceRole != "" {
-		if err := s.applyConfiguredRole(ctx, tx, userID, in); err != nil {
+		if err := applyConfiguredRole(ctx, tx, userID, in); err != nil {
 			return identity.User{}, err
 		}
 	}
@@ -78,33 +79,35 @@ func (s *Store) SignIn(ctx context.Context, in identity.SignInInput) (identity.U
 }
 
 // createUser provisions a new USER and records the account creation.
-func (s *Store) createUser(ctx context.Context, tx pgx.Tx, in identity.SignInInput, userID *string) error {
+func createUser(ctx context.Context, tx pgx.Tx, in identity.SignInInput) (string, error) {
+	var userID string
 	if err := tx.QueryRow(ctx,
 		`INSERT INTO users (display_name, email) VALUES ($1, $2) RETURNING id::text`,
-		in.DisplayName, in.Email).Scan(userID); err != nil {
-		return fmt.Errorf("creating user: %w", err)
+		in.DisplayName, in.Email).Scan(&userID); err != nil {
+		return "", fmt.Errorf("creating user: %w", err)
 	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO user_identities (provider, subject, user_id) VALUES ($1, $2, $3)`,
-		in.Provider, in.Subject, *userID); err != nil {
-		return fmt.Errorf("creating identity: %w", err)
+		in.Provider, in.Subject, userID); err != nil {
+		return "", fmt.Errorf("creating identity: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO user_roles (user_id, role) VALUES ($1, $2)`,
-		*userID, string(identity.RoleUser)); err != nil {
-		return fmt.Errorf("creating role: %w", err)
+		userID, string(identity.RoleUser)); err != nil {
+		return "", fmt.Errorf("creating role: %w", err)
 	}
-	return insertAudit(ctx, tx, audit.Entry{
+	err := insertAudit(ctx, tx, audit.Entry{
 		OccurredAt:   in.At,
 		Action:       audit.ActionCreateUser,
 		ResourceType: audit.ResourceUser,
-		ResourceID:   *userID,
+		ResourceID:   userID,
 		Details:      map[string]any{"provider": in.Provider},
 	})
+	return userID, err
 }
 
 // applyConfiguredRole makes the user hold the role that configuration demands
 // and, when that is a change, records it with the system as the actor.
-func (s *Store) applyConfiguredRole(ctx context.Context, tx pgx.Tx, userID string, in identity.SignInInput) error {
+func applyConfiguredRole(ctx context.Context, tx pgx.Tx, userID string, in identity.SignInInput) error {
 	var current string
 	if err := tx.QueryRow(ctx, `SELECT role FROM user_roles WHERE user_id = $1 FOR UPDATE`, userID).
 		Scan(&current); err != nil {

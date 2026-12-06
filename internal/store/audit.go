@@ -33,10 +33,17 @@ func insertAudit(ctx context.Context, q execer, e audit.Entry) error {
 	if e.ActorUserID != "" {
 		actor = e.ActorUserID
 	}
-	if _, err := q.Exec(ctx, `INSERT INTO audit_logs
+	_, err = q.Exec(ctx, `INSERT INTO audit_logs
 		(occurred_at, actor_user_id, action, resource_type, resource_id, details)
 		VALUES ($1, $2, $3, $4, $5, $6)`,
-		e.OccurredAt, actor, string(e.Action), e.ResourceType, e.ResourceID, body); err != nil {
+		e.OccurredAt,
+		actor,
+		string(e.Action),
+		e.ResourceType,
+		e.ResourceID,
+		body,
+	)
+	if err != nil {
 		return fmt.Errorf("recording audit entry %s: %w", e.Action, err)
 	}
 	return nil
@@ -72,7 +79,15 @@ func (s *Store) ListAudit(ctx context.Context, f audit.Filter) ([]audit.Entry, e
 		  AND ($6::timestamptz IS NULL OR (occurred_at, seq) < ($6, $7::bigint))
 		ORDER BY occurred_at DESC, seq DESC
 		LIMIT $8`,
-		f.Since, f.UserID, f.Action, f.From, f.To, cursorTime, cursorSeq, f.Limit)
+		f.Since,
+		f.UserID,
+		f.Action,
+		f.From,
+		f.To,
+		cursorTime,
+		cursorSeq,
+		f.Limit,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("listing audit entries: %w", err)
 	}
@@ -83,7 +98,10 @@ func (s *Store) ListAudit(ctx context.Context, f audit.Filter) ([]audit.Entry, e
 		var e audit.Entry
 		var action string
 		var details []byte
-		if err := rows.Scan(&e.ID, &e.Seq, &e.OccurredAt, &e.ActorUserID, &action, &e.ResourceType, &e.ResourceID, &details); err != nil {
+		err := rows.Scan(
+			&e.ID, &e.Seq, &e.OccurredAt, &e.ActorUserID, &action, &e.ResourceType, &e.ResourceID, &details,
+		)
+		if err != nil {
 			return nil, fmt.Errorf("reading audit entry: %w", err)
 		}
 		e.Action = audit.Action(action)

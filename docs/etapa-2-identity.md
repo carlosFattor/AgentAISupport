@@ -141,12 +141,17 @@ Spec: #4. Significant identity events are written to an append-only log in Postg
 
 - **Content.** Details hold identifiers, roles, statuses and short reasons: never tokens, codes, secrets or email addresses.
 - **Reading.** `list_audit_logs` takes optional `user_id` (entries the user acted in or that were done to them), `action`, `from` and `to` (RFC 3339, inclusive), `limit` (1 to 200, default 50) and `cursor` (the `next_cursor` of the previous page). Invalid input fails with `invalid_argument`. Reading is not audited.
-- **Atomicity.** Administrative changes, account creation and configured role grants are recorded in the same transaction as the change, so they cannot exist without their entry. Other authentication events are best effort: a failure to record is logged and does not block the user.
-- **Anonymous callers are not audited**: unknown refresh tokens, forged or malformed bearer tokens and bad authorization requests stay in the structured logs, so an anonymous caller cannot flood the table.
+- **Atomicity.** Administrative changes, account creation and configured role grants are recorded in the same transaction as the change, so they cannot exist without their entry. This is stricter than the spec, which lists provisioning among the best-effort events: it was chosen because an unaudited account creation or privilege grant should fail closed, at the cost that a broken audit table also blocks a first sign-in and any sign-in that changes a role. All other authentication events (sign-in, renewal, refusals, client registration) are best effort: a failure to record is logged and does not block the user.
+- **Append-only.** The application has no update or delete path, and the database rejects `UPDATE` on `audit_logs` with a trigger. A user with audit history cannot be deleted (the actor foreign key has no `ON DELETE` action). Deleting rows is left open for the retention purge a later slice will add.
+- **Anonymous callers.** Unknown refresh tokens, forged or malformed bearer tokens and bad authorization requests are not audited and stay in the structured logs. Two events can still be triggered without a token: `register_client` (bounded by the client cap) and `login_failed` (needs a pending login attempt). Without rate limiting they are not bounded per caller, see the known gaps.
 - **Retention.** Entries older than one year (ADR-0005) are never returned. Rows are not physically deleted until a worker can purge them.
 
 ## Known gaps in this slice
 
+- **Cursor ordering race.** Pages are ordered by time and insertion sequence, and the sequence is assigned at insert, not at commit. A transaction that commits late can land behind a cursor already handed out, so a reader paging at that exact moment can miss that one entry. A later read still returns it.
+- **A cursor is not bound to its filters**: reusing one with different filters is accepted.
+- `limit: 0` is treated as "not given" and uses the default of 50.
+- `request_refused` repeats on every call by a deactivated user holding a valid token.
 - **Expired credentials are purged when new ones are written**, not on a schedule, because there is no worker yet.
 - **No rate limiting** on `/register`, `/authorize` or `/token`, and the number of registered OAuth clients is capped at 1000 with no expiry, so a hostile caller can exhaust it. Both belong with the production-readiness stage.
 - **A deactivated user's refresh token is consumed** when it is presented, so after reactivation they sign in again.

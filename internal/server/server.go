@@ -148,9 +148,22 @@ func (s *Server) Handler() http.Handler { return s.router }
 // effort: a failure is logged and never blocks the user. Administrative
 // changes are different, they are recorded inside the change's transaction.
 func (s *Server) record(ctx context.Context, e audit.Entry) {
-	if err := s.audit.Record(ctx, e); err != nil {
+	// A client that disconnects must not drop the entry of what it just did.
+	if err := s.audit.Record(context.WithoutCancel(ctx), e); err != nil {
 		s.log.Error("recording audit entry failed", "action", e.Action, "error", err)
 	}
+}
+
+// recordUserEvent records an event whose subject is a user, who is also the
+// actor: sign-ins, renewals and refusals.
+func (s *Server) recordUserEvent(ctx context.Context, action audit.Action, userID string, details map[string]any) {
+	s.record(ctx, audit.Entry{
+		ActorUserID:  userID,
+		Action:       action,
+		ResourceType: audit.ResourceUser,
+		ResourceID:   userID,
+		Details:      details,
+	})
 }
 
 // Close releases the database connections.

@@ -550,3 +550,80 @@ func TestConcurrentAdminChangesProduceDistinctEntries(t *testing.T) {
 		t.Fatalf("got %d entries (%d distinct) for %d targets", len(entries), len(ids), len(targets))
 	}
 }
+
+func TestAuditUserFilterAcceptsAnyFormOfTheUserID(t *testing.T) {
+	e := newEnv(t, withAdmins(root.Sub))
+	bot := e.newOpenBot()
+	rootTk := bot.login(root)
+	aliceID := e.whoami(bot.login(alice).Access).UserID
+	e.mustCallTool(rootTk.Access, "set_user_active", map[string]any{"user_id": aliceID, "active": false})
+
+	want := len(e.audit(rootTk.Access, map[string]any{"user_id": aliceID}).Entries)
+	if want < 3 { // create_user, login and the deactivation done to her
+		t.Fatalf("expected at least 3 entries for alice, got %d", want)
+	}
+	for name, form := range map[string]string{
+		"upper case": strings.ToUpper(aliceID),
+		"braced":     "{" + aliceID + "}",
+		"urn":        "urn:uuid:" + aliceID,
+	} {
+		if got := len(e.audit(rootTk.Access, map[string]any{"user_id": form}).Entries); got != want {
+			t.Errorf("%s form of the user id returned %d entries, want %d", name, got, want)
+		}
+	}
+}
+
+func TestAuthenticationEventsAreBestEffort(t *testing.T) {
+	e := newEnv(t)
+	bot := e.newOpenBot()
+	tk := bot.login(alice)
+
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, e.cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `DROP TABLE audit_logs`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Signing in again and renewing a token still work: only administrative
+	// changes and account provisioning fail closed.
+	if status, body := bot.refresh(tk.Refresh); status != http.StatusOK {
+		t.Fatalf("refresh without an audit table failed: %d %v", status, body)
+	}
+	if got := e.whoami(bot.login(alice).Access); got.DisplayName != "Alice" {
+		t.Fatalf("sign-in without an audit table gave %+v", got)
+	}
+}
+
+func TestAuditEntriesCannotBeUpdated(t *testing.T) {
+	e := newEnv(t)
+	e.newOpenBot().login(alice) // writes entries
+
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, e.cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `UPDATE audit_logs SET action = 'tampered'`); err == nil {
+		t.Fatal("the database must refuse to rewrite an audit entry")
+	}
+}
+
+func TestDeletingAUserWithAuditHistoryIsRefused(t *testing.T) {
+	e := newEnv(t)
+	e.newOpenBot().login(alice)
+
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, e.cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `DELETE FROM users`); err == nil {
+		t.Fatal("deleting a user must not silently detach or erase their audit history")
+	}
+}
