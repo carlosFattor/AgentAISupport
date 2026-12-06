@@ -13,6 +13,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
+	"github.com/carlosFattor/AgentAISupport/internal/audit"
 	"github.com/carlosFattor/AgentAISupport/internal/identity"
 	"github.com/carlosFattor/AgentAISupport/internal/store"
 )
@@ -68,6 +69,11 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.record(r.Context(), audit.Entry{
+		Action:       audit.ActionRegisterClient,
+		ResourceType: audit.ResourceOAuthClient,
+		ResourceID:   clientID,
+	})
 	s.log.Info("oauth client registered", "client_id", clientID)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"client_id":                  clientID,
@@ -207,6 +213,11 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 	who, err := google.identify(r.Context(), r.URL.Query().Get("code"), login.Nonce)
 	if err != nil {
 		s.log.Warn("google sign-in rejected", "error", err)
+		s.record(r.Context(), audit.Entry{
+			Action:       audit.ActionLoginFailed,
+			ResourceType: audit.ResourceLoginAttempt,
+			Details:      map[string]any{"client_id": login.ClientID, "reason": "google_verification_failed"},
+		})
 		fail("access_denied", "the Google sign-in could not be verified")
 		return
 	}
@@ -215,6 +226,13 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, identity.ErrInactive):
 		s.log.Warn("login refused for deactivated user")
+		s.record(r.Context(), audit.Entry{
+			ActorUserID:  u.ID,
+			Action:       audit.ActionLoginRefused,
+			ResourceType: audit.ResourceUser,
+			ResourceID:   u.ID,
+			Details:      map[string]any{"client_id": login.ClientID, "reason": "deactivated"},
+		})
 		fail("access_denied", "this account is deactivated")
 		return
 	case err != nil:
@@ -237,6 +255,13 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.record(r.Context(), audit.Entry{
+		ActorUserID:  u.ID,
+		Action:       audit.ActionLogin,
+		ResourceType: audit.ResourceUser,
+		ResourceID:   u.ID,
+		Details:      map[string]any{"client_id": login.ClientID, "role": string(u.Role)},
+	})
 	s.log.Info("user signed in", "user_id", u.ID, "google_sub", who.subject, "role", u.Role)
 	s.redirectToClient(w, r, login.RedirectURI, login.State, url.Values{"code": {code}})
 }
@@ -297,7 +322,7 @@ func (s *Server) codeGrant(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_grant", "the PKCE code_verifier does not match")
 		return
 	}
-	s.respondWithTokens(w, r.Context(), code.ClientID, code.UserID)
+	s.respondWithTokens(w, r.Context(), grantCode, code.ClientID, code.UserID)
 }
 
 func (s *Server) refreshGrant(w http.ResponseWriter, r *http.Request) {
@@ -320,13 +345,31 @@ func (s *Server) refreshGrant(w http.ResponseWriter, r *http.Request) {
 			"the refresh token was issued to a different client")
 		return
 	}
-	s.respondWithTokens(w, r.Context(), rec.ClientID, rec.UserID)
+	s.respondWithTokens(w, r.Context(), grantRefresh, rec.ClientID, rec.UserID)
 }
 
-func (s *Server) respondWithTokens(w http.ResponseWriter, ctx context.Context, clientID, userID string) {
-	if _, err := s.users.Authenticate(ctx, userID); err != nil {
+type grantKind string
+
+const (
+	grantCode    grantKind = "authorization_code"
+	grantRefresh grantKind = "refresh_token"
+)
+
+func (s *Server) respondWithTokens(w http.ResponseWriter, ctx context.Context, grant grantKind, clientID, userID string) {
+	if user, err := s.users.Authenticate(ctx, userID); err != nil {
 		switch {
 		case errors.Is(err, identity.ErrInactive):
+			refused := audit.ActionLoginRefused
+			if grant == grantRefresh {
+				refused = audit.ActionTokenRefreshRefused
+			}
+			s.record(ctx, audit.Entry{
+				ActorUserID:  user.ID,
+				Action:       refused,
+				ResourceType: audit.ResourceUser,
+				ResourceID:   user.ID,
+				Details:      map[string]any{"client_id": clientID, "reason": "deactivated"},
+			})
 			writeError(w, http.StatusBadRequest, "invalid_grant", "this account is deactivated")
 			return
 		case errors.Is(err, identity.ErrNotFound):
@@ -352,6 +395,15 @@ func (s *Server) respondWithTokens(w http.ResponseWriter, ctx context.Context, c
 		return
 	}
 
+	if grant == grantRefresh {
+		s.record(ctx, audit.Entry{
+			ActorUserID:  userID,
+			Action:       audit.ActionTokenRefresh,
+			ResourceType: audit.ResourceUser,
+			ResourceID:   userID,
+			Details:      map[string]any{"client_id": clientID},
+		})
+	}
 	s.log.Info("tokens issued", "user_id", userID, "client_id", clientID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token":  access,

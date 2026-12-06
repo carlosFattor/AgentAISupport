@@ -18,6 +18,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/carlosFattor/AgentAISupport/internal/audit"
 	"github.com/carlosFattor/AgentAISupport/internal/identity"
 	"github.com/carlosFattor/AgentAISupport/internal/store"
 )
@@ -83,6 +84,7 @@ type Server struct {
 
 	store *store.Store
 	users *identity.Service
+	audit *audit.Service
 	mcp   http.Handler
 
 	googleMu sync.Mutex
@@ -132,14 +134,24 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		signingKey: cfg.SigningKey,
 		log:        logger,
 		store:      st,
-		users:      identity.NewService(st, cfg.AdminSubjects),
+		users:      identity.NewService(st, cfg.AdminSubjects, cfg.Now),
 	}
+	s.audit = audit.NewService(st, s.users, cfg.Now)
 	s.mcp = s.newMCPHandler()
 	s.router = s.newRouter()
 	return s, nil
 }
 
 func (s *Server) Handler() http.Handler { return s.router }
+
+// record appends an audit entry for an authentication event. These are best
+// effort: a failure is logged and never blocks the user. Administrative
+// changes are different, they are recorded inside the change's transaction.
+func (s *Server) record(ctx context.Context, e audit.Entry) {
+	if err := s.audit.Record(ctx, e); err != nil {
+		s.log.Error("recording audit entry failed", "action", e.Action, "error", err)
+	}
+}
 
 // Close releases the database connections.
 func (s *Server) Close() { s.store.Close() }

@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/carlosFattor/AgentAISupport/internal/audit"
 	"github.com/carlosFattor/AgentAISupport/internal/identity"
 )
 
@@ -33,7 +36,7 @@ func (s *Server) actor(ctx context.Context) (identity.User, error) {
 
 // adminTools are listed only to ADMINs. Every one of them is also re-checked
 // in the identity service, so hiding is a courtesy and not the control.
-var adminTools = []string{"list_users", "set_user_role", "set_user_active"}
+var adminTools = []string{"list_users", "set_user_role", "set_user_active", "list_audit_logs"}
 
 type whoamiOutput struct {
 	UserID      string `json:"user_id"`
@@ -62,6 +65,41 @@ type setRoleInput struct {
 type setActiveInput struct {
 	UserID string `json:"user_id" jsonschema:"the platform id of the user to change"`
 	Active bool   `json:"active" jsonschema:"true to activate the account, false to deactivate it"`
+}
+
+type listAuditInput struct {
+	UserID string `json:"user_id,omitempty" jsonschema:"only entries this user acted in or that were done to this user"`
+	Action string `json:"action,omitempty" jsonschema:"only entries with this action, for example change_role"`
+	From   string `json:"from,omitempty" jsonschema:"RFC 3339 time; only entries at or after it"`
+	To     string `json:"to,omitempty" jsonschema:"RFC 3339 time; only entries at or before it"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"page size from 1 to 200; defaults to 50"`
+	Cursor string `json:"cursor,omitempty" jsonschema:"the next_cursor of the previous page"`
+}
+
+type auditEntryOutput struct {
+	ID           string         `json:"id"`
+	Timestamp    string         `json:"timestamp"`
+	ActorUserID  string         `json:"actor_user_id"`
+	Action       string         `json:"action"`
+	ResourceType string         `json:"resource_type"`
+	ResourceID   string         `json:"resource_id"`
+	Details      map[string]any `json:"details"`
+}
+
+type auditPageOutput struct {
+	Entries    []auditEntryOutput `json:"entries"`
+	NextCursor string             `json:"next_cursor"`
+}
+
+func parseOptionalTime(field, raw string) (*time.Time, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s must be an RFC 3339 time", identity.ErrInvalidArgument, field)
+	}
+	return &t, nil
 }
 
 // toolError is the machine-readable failure of a tool call: the SDK packs the
@@ -174,6 +212,43 @@ func (s *Server) newMCPHandler() http.Handler {
 		return nil, toUserOutput(changed), nil
 	})
 
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "list_audit_logs",
+		Description: "ADMIN only. Lists audit entries newest first, optionally filtered by user, action and time range, one page at a time.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listAuditInput) (*mcp.CallToolResult, auditPageOutput, error) {
+		actor, err := s.actor(ctx)
+		if err != nil {
+			return nil, auditPageOutput{}, s.toolFailure(err)
+		}
+		from, err := parseOptionalTime("from", in.From)
+		if err != nil {
+			return nil, auditPageOutput{}, s.toolFailure(err)
+		}
+		to, err := parseOptionalTime("to", in.To)
+		if err != nil {
+			return nil, auditPageOutput{}, s.toolFailure(err)
+		}
+		page, err := s.audit.List(ctx, actor.ID, audit.Query{
+			UserID: in.UserID, Action: in.Action, From: from, To: to, Limit: in.Limit, Cursor: in.Cursor,
+		})
+		if err != nil {
+			return nil, auditPageOutput{}, s.toolFailure(err)
+		}
+		out := auditPageOutput{Entries: make([]auditEntryOutput, 0, len(page.Entries)), NextCursor: page.NextCursor}
+		for _, e := range page.Entries {
+			out.Entries = append(out.Entries, auditEntryOutput{
+				ID:           e.ID,
+				Timestamp:    e.OccurredAt.UTC().Format(time.RFC3339Nano),
+				ActorUserID:  e.ActorUserID,
+				Action:       string(e.Action),
+				ResourceType: e.ResourceType,
+				ResourceID:   e.ResourceID,
+				Details:      e.Details,
+			})
+		}
+		return nil, out, nil
+	})
+
 	srv.AddReceivingMiddleware(hideAdminToolsFromUsers)
 
 	return s.requireBearer(mcp.NewStreamableHTTPHandler(
@@ -232,6 +307,13 @@ func (s *Server) requireBearer(next http.Handler) http.Handler {
 			return
 		case errors.Is(err, identity.ErrInactive):
 			s.log.Info("request refused for deactivated user", "user_id", u.ID)
+			s.record(r.Context(), audit.Entry{
+				ActorUserID:  u.ID,
+				Action:       audit.ActionRequestRefused,
+				ResourceType: audit.ResourceUser,
+				ResourceID:   u.ID,
+				Details:      map[string]any{"reason": "deactivated"},
+			})
 			writeError(w, http.StatusForbidden, "access_denied", "this account is deactivated")
 			return
 		case err != nil:

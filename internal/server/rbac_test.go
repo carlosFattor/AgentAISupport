@@ -89,7 +89,7 @@ func TestToolListDependsOnTheCallersRole(t *testing.T) {
 	if got := toolNames(t, e, bot.login(alice).Access); !slices.Equal(got, []string{"whoami"}) {
 		t.Errorf("USER sees %v, want only whoami", got)
 	}
-	want := []string{"list_users", "set_user_active", "set_user_role", "whoami"}
+	want := []string{"list_audit_logs", "list_users", "set_user_active", "set_user_role", "whoami"}
 	if got := toolNames(t, e, bot.login(root).Access); !slices.Equal(got, want) {
 		t.Errorf("ADMIN sees %v, want %v", got, want)
 	}
