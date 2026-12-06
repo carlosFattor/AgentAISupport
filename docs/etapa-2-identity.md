@@ -42,6 +42,7 @@ erDiagram
     users ||--|| user_roles : "has one"
     users ||--o{ oauth_authorizations : "owns codes"
     users ||--o{ oauth_tokens : "owns refresh tokens"
+    users ||--o{ audit_logs : "acts in"
     oauth_clients ||--o{ oauth_authorizations : "starts"
     oauth_clients ||--o{ oauth_tokens : "holds"
 
@@ -85,6 +86,16 @@ erDiagram
         uuid user_id FK
         timestamptz expires_at
     }
+    audit_logs {
+        uuid id PK
+        bigint seq "insertion order, breaks time ties"
+        timestamptz occurred_at
+        uuid actor_user_id FK "empty for the system or anonymous callers"
+        text action "login, change_role, ..."
+        text resource_type "user, oauth_client, login_attempt"
+        text resource_id
+        jsonb details "ids and reasons only"
+    }
     schema_migrations {
         text version PK
         timestamptz applied_at
@@ -96,6 +107,7 @@ erDiagram
 - `oauth_authorizations` holds two short-lived kinds of row: a pending Google login (`login`) and an issued authorization code (`code`). Both are deleted when consumed.
 - `oauth_tokens` holds refresh tokens. Rotation deletes the old row and inserts a new one; there is no revoked flag, invalidation is deletion.
 - Deleting a `users` row or an `oauth_clients` row cascades to the rows that reference it. Rows past `expires_at` are purged whenever new credentials are written.
+- `audit_logs` is append-only: the application has no update or delete path. See [Audit log](#audit-log).
 - `schema_migrations` records which migration files have been applied. Access tokens are signed JWTs and are not stored.
 
 ## Roles and tools
@@ -108,12 +120,33 @@ Everyone who signs in with Google is a USER, except the subjects in `ADMIN_SUBJE
 | `list_users` | ADMIN | All users with role and status. |
 | `set_user_role` | ADMIN | Promote or demote another user (`ADMIN` or `USER`). |
 | `set_user_active` | ADMIN | Activate or deactivate another user; deactivation applies at once. |
+| `list_audit_logs` | ADMIN | Read the audit log, newest first, with filters and pagination. |
 
-USERs do not see the admin tools in the tool list, and calling them by name fails with code `forbidden`. Failed tool calls return JSON with a machine-readable `code` (`forbidden`, `not_found`, `invalid_argument`, `conflict`, `access_denied`) and a `message`. An ADMIN cannot change their own role or status. A configured ADMIN who is demoted through a tool becomes ADMIN again at the next login, by design.
+USERs do not see the admin tools in the tool list, and calling them by name fails with code `forbidden`. Failed tool calls return JSON with a machine-readable `code` (`forbidden`, `not_found`, `invalid_argument`, `conflict`, `access_denied`) and a `message`. `set_user_role` and `set_user_active` return the user as it is after the change. An ADMIN cannot change their own role or status. A configured ADMIN who is demoted through a tool becomes ADMIN again at the next login, by design.
+
+## Audit log
+
+Spec: #4. Significant identity events are written to an append-only log in PostgreSQL and an ADMIN reads them with `list_audit_logs`.
+
+| Action | Recorded when | Actor |
+| --- | --- | --- |
+| `create_user` | A person signs in for the first time. | system |
+| `login` | A sign-in succeeds. | the user |
+| `token_refresh` | A refresh token is exchanged. | the user |
+| `login_refused`, `token_refresh_refused`, `request_refused` | A deactivated user tries to sign in, renew a token or call the MCP endpoint. | the user |
+| `login_failed` | The Google verification of a real login attempt fails. | none |
+| `change_role` | An ADMIN changes a role, or configuration grants ADMIN at sign-in (`details.source` is `configuration`). | the ADMIN, or none |
+| `activate_user`, `deactivate_user` | An ADMIN changes a user's status. | the ADMIN |
+| `register_client` | An OAuth client registers. | none |
+
+- **Content.** Details hold identifiers, roles, statuses and short reasons: never tokens, codes, secrets or email addresses.
+- **Reading.** `list_audit_logs` takes optional `user_id` (entries the user acted in or that were done to them), `action`, `from` and `to` (RFC 3339, inclusive), `limit` (1 to 200, default 50) and `cursor` (the `next_cursor` of the previous page). Invalid input fails with `invalid_argument`. Reading is not audited.
+- **Atomicity.** Administrative changes, account creation and configured role grants are recorded in the same transaction as the change, so they cannot exist without their entry. Other authentication events are best effort: a failure to record is logged and does not block the user.
+- **Anonymous callers are not audited**: unknown refresh tokens, forged or malformed bearer tokens and bad authorization requests stay in the structured logs, so an anonymous caller cannot flood the table.
+- **Retention.** Entries older than one year (ADR-0005) are never returned. Rows are not physically deleted until a worker can purge them.
 
 ## Known gaps in this slice
 
-- **No audit log yet.** CONTEXT.md and ADR-0005 call for an Audit Log (logins, token refresh, role changes; one year retention). It is deliberately deferred to a later slice of Etapa 2, so these events only appear in the structured logs for now.
 - **Expired credentials are purged when new ones are written**, not on a schedule, because there is no worker yet.
 - **No rate limiting** on `/register`, `/authorize` or `/token`, and the number of registered OAuth clients is capped at 1000 with no expiry, so a hostile caller can exhaust it. Both belong with the production-readiness stage.
 - **A deactivated user's refresh token is consumed** when it is presented, so after reactivation they sign in again.
