@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -554,4 +555,63 @@ func (e *env) mustCallTool(token, name string, args map[string]any) *mcp.CallToo
 		e.t.Fatalf("%s failed: err=%v result=%+v", name, err, res)
 	}
 	return res
+}
+
+// tryLogin runs the whole sign-in like login but reports failures as errors,
+// so it can be used from goroutines.
+//
+// beforeCallback, when given, runs just before the browser reaches the
+// platform's Google callback, which is where a user is provisioned; tests use
+// it to release many sign-ins at the same instant.
+func (b *openBot) tryLogin(who identity, beforeCallback ...func()) (tokens, error) {
+	b.e.google.LoginAs(who)
+	p := newPKCE()
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {b.clientID},
+		"redirect_uri":          {b.redirectURI},
+		"state":                 {"bot-state"},
+		"code_challenge":        {p.challenge},
+		"code_challenge_method": {"S256"},
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	next := b.e.ts.URL + "/authorize?" + q.Encode()
+	var code string
+	for range 8 {
+		if len(beforeCallback) > 0 && strings.HasPrefix(next, b.e.ts.URL+"/oauth/google/callback") {
+			beforeCallback[0]()
+		}
+		resp, err := client.Get(next)
+		if err != nil {
+			return tokens{}, err
+		}
+		resp.Body.Close()
+		loc, err := resp.Location()
+		if err != nil {
+			return tokens{}, fmt.Errorf("GET %s: status %d without redirect", next, resp.StatusCode)
+		}
+		if strings.HasPrefix(loc.String(), b.redirectURI) {
+			if code = loc.Query().Get("code"); code == "" {
+				return tokens{}, fmt.Errorf("redirect %s carries no code", loc)
+			}
+			break
+		}
+		next = loc.String()
+	}
+	resp, err := http.PostForm(b.e.ts.URL+"/token", url.Values{
+		"grant_type":    {"authorization_code"},
+		"client_id":     {b.clientID},
+		"code":          {code},
+		"redirect_uri":  {b.redirectURI},
+		"code_verifier": {p.verifier},
+	})
+	if err != nil {
+		return tokens{}, err
+	}
+	defer resp.Body.Close()
+	var tk tokens
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&tk) != nil || tk.Access == "" {
+		return tokens{}, fmt.Errorf("token exchange failed: status %d", resp.StatusCode)
+	}
+	return tk, nil
 }

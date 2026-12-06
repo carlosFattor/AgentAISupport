@@ -2,7 +2,7 @@
 
 Spec: #2 (parent: #1). This is the mandatory gate from the roadmap: Etapa 2 does not start until the manual acceptance below passes.
 
-The service in `cmd/server` is a minimal remote MCP server with one tool, `whoami`. It is its own OAuth authorization server toward OpenBot (Authorization Code + PKCE, dynamic client registration) and an OIDC client toward Google. Users and tokens live **in memory**: a restart logs everyone out. PostgreSQL arrives in Etapa 2.
+The service in `cmd/server` is a minimal remote MCP server with one tool, `whoami`. It is its own OAuth authorization server toward OpenBot (Authorization Code + PKCE, dynamic client registration) and an OIDC client toward Google. This document describes the Etapa 1 POC, whose users and tokens lived in memory; Etapa 2 moved them to PostgreSQL, see [etapa-2-identity.md](./etapa-2-identity.md) for how to run and configure the current server.
 
 ## Run
 
