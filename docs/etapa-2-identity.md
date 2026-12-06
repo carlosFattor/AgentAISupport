@@ -32,6 +32,72 @@ Spec: #3. It replaces the in-memory stores of the Etapa 1 POC (`docs/poc-etapa-1
 - `GET /readyz`: readiness, `503` while the database is unreachable.
 - OAuth and MCP endpoints as in the POC (`/.well-known/*`, `/register`, `/authorize`, `/token`, `/mcp`).
 
+## Database
+
+The schema lives in `internal/store/migrations` and is applied at startup. Secrets are never stored in clear text: `token_hash` columns hold a SHA-256 of the authorization code, login attempt id or refresh token.
+
+```mermaid
+erDiagram
+    users ||--o{ user_identities : "has"
+    users ||--|| user_roles : "has one"
+    users ||--o{ oauth_authorizations : "owns codes"
+    users ||--o{ oauth_tokens : "owns refresh tokens"
+    oauth_clients ||--o{ oauth_authorizations : "starts"
+    oauth_clients ||--o{ oauth_tokens : "holds"
+
+    users {
+        uuid id PK
+        text display_name
+        text email "attribute, not a key"
+        boolean active
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    user_identities {
+        text provider PK "e.g. google"
+        text subject PK "Google sub"
+        uuid user_id FK
+    }
+    user_roles {
+        uuid user_id PK, FK
+        text role "ADMIN or USER"
+    }
+    oauth_clients {
+        uuid id PK
+        text name
+        text_array redirect_uris
+        timestamptz created_at
+    }
+    oauth_authorizations {
+        text token_hash PK "hash of login id or code"
+        text kind "login or code"
+        uuid client_id FK
+        text redirect_uri
+        text state
+        text code_challenge "PKCE"
+        text nonce
+        uuid user_id FK "set for codes"
+        timestamptz expires_at
+    }
+    oauth_tokens {
+        text token_hash PK "hash of refresh token"
+        uuid client_id FK
+        uuid user_id FK
+        timestamptz expires_at
+    }
+    schema_migrations {
+        text version PK
+        timestamptz applied_at
+    }
+```
+
+- A person is identified by `provider` + `subject` in `user_identities`; the email on `users` is only an attribute and can change.
+- `user_roles` holds exactly one role per user. It is read on every request, never copied into a token.
+- `oauth_authorizations` holds two short-lived kinds of row: a pending Google login (`login`) and an issued authorization code (`code`). Both are deleted when consumed.
+- `oauth_tokens` holds refresh tokens. Rotation deletes the old row and inserts a new one; there is no revoked flag, invalidation is deletion.
+- Deleting a `users` row or an `oauth_clients` row cascades to the rows that reference it. Rows past `expires_at` are purged whenever new credentials are written.
+- `schema_migrations` records which migration files have been applied. Access tokens are signed JWTs and are not stored.
+
 ## Roles and tools
 
 Everyone who signs in with Google is a USER, except the subjects in `ADMIN_SUBJECTS`, who are ADMIN at every login. The role and the active flag are read from the database on every request.
