@@ -1,4 +1,5 @@
-// Command server runs the Etapa 1 proof of concept.
+// Command server runs the AI Observability Agent: a remote MCP endpoint with
+// per-user Google sign-in, backed by PostgreSQL.
 //
 // TLS is expected to be terminated in front of this process (reverse proxy or
 // platform ingress); BASE_URL must be the public HTTPS URL.
@@ -36,6 +37,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	dbTimeout, err := parseOptionalDuration("DB_TIMEOUT")
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -43,6 +48,7 @@ func run(logger *slog.Logger) error {
 	srv, err := server.New(ctx, server.Config{
 		BaseURL:            os.Getenv("BASE_URL"),
 		DatabaseURL:        os.Getenv("DATABASE_URL"),
+		DBTimeout:          dbTimeout,
 		GoogleIssuer:       getenv("GOOGLE_ISSUER", "https://accounts.google.com"),
 		GoogleClientID:     os.Getenv("GOOGLE_CLIENT_ID"),
 		GoogleClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),

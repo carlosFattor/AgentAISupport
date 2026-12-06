@@ -106,3 +106,21 @@ func TestUserSignsInWithGoogleAndCallsWhoami(t *testing.T) {
 		t.Errorf("user id must be a platform id, not the Google subject")
 	}
 }
+
+func TestRequestsAreLoggedWithoutTheirQueryString(t *testing.T) {
+	e := newEnv(t)
+
+	resp, err := http.Get(e.ts.URL + "/healthz?token=super-secret-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	logs := e.logs.String()
+	if !strings.Contains(logs, "path=/healthz") || !strings.Contains(logs, "status=200") {
+		t.Errorf("expected a request log line with the path and status, got:\n%s", logs)
+	}
+	if strings.Contains(logs, "super-secret-value") {
+		t.Error("the query string must never be logged: it can carry codes and tokens")
+	}
+}

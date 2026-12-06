@@ -67,7 +67,7 @@ func (s *Store) migrate(ctx context.Context) error {
 
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("acquiring a connection: %w", err)
 	}
 	defer conn.Release()
 
@@ -82,12 +82,12 @@ func (s *Store) migrate(ctx context.Context) error {
 	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    text PRIMARY KEY,
 		applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
-		return err
+		return fmt.Errorf("creating the migrations table: %w", err)
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
 	if err != nil {
-		return err
+		return fmt.Errorf("listing migrations: %w", err)
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 
@@ -96,18 +96,18 @@ func (s *Store) migrate(ctx context.Context) error {
 		var applied bool
 		if err := conn.QueryRow(ctx,
 			`SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, version).Scan(&applied); err != nil {
-			return err
+			return fmt.Errorf("checking migration %s: %w", version, err)
 		}
 		if applied {
 			continue
 		}
 		body, err := migrationFiles.ReadFile("migrations/" + version)
 		if err != nil {
-			return err
+			return fmt.Errorf("reading migration %s: %w", version, err)
 		}
 		tx, err := conn.Begin(ctx)
 		if err != nil {
-			return err
+			return fmt.Errorf("beginning migration %s: %w", version, err)
 		}
 		if _, err := tx.Exec(ctx, string(body)); err != nil {
 			_ = tx.Rollback(ctx)
@@ -115,7 +115,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, version); err != nil {
 			_ = tx.Rollback(ctx)
-			return err
+			return fmt.Errorf("recording migration %s: %w", version, err)
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("committing %s: %w", version, err)

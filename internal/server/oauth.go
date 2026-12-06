@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -16,7 +17,13 @@ import (
 	"github.com/carlosFattor/AgentAISupport/internal/store"
 )
 
-const providerGoogle = "google"
+const (
+	providerGoogle = "google"
+
+	// googleDiscoveryTimeout bounds the lookup done while holding the lock, so
+	// a slow Google cannot stall every login for long.
+	googleDiscoveryTimeout = 10 * time.Second
+)
 
 func (s *Server) googleCallbackURL() string { return s.base + "/oauth/google/callback" }
 
@@ -204,7 +211,7 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u, err := s.identity.SignIn(r.Context(), providerGoogle, who.subject, who.email, who.name)
+	u, err := s.users.SignIn(r.Context(), providerGoogle, who.subject, who.email, who.name)
 	switch {
 	case errors.Is(err, identity.ErrInactive):
 		s.log.Warn("login refused for deactivated user")
@@ -317,9 +324,13 @@ func (s *Server) refreshGrant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) respondWithTokens(w http.ResponseWriter, ctx context.Context, clientID, userID string) {
-	if _, err := s.identity.Authenticate(ctx, userID); err != nil {
-		if errors.Is(err, identity.ErrInactive) || errors.Is(err, identity.ErrNotFound) {
+	if _, err := s.users.Authenticate(ctx, userID); err != nil {
+		switch {
+		case errors.Is(err, identity.ErrInactive):
 			writeError(w, http.StatusBadRequest, "invalid_grant", "this account is deactivated")
+			return
+		case errors.Is(err, identity.ErrNotFound):
+			writeError(w, http.StatusBadRequest, "invalid_grant", "this account no longer exists")
 			return
 		}
 		s.serverError(w, "checking user", err)
@@ -365,6 +376,8 @@ func (s *Server) googleProvider(ctx context.Context) (*googleClient, error) {
 	if s.google != nil {
 		return s.google, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, googleDiscoveryTimeout)
+	defer cancel()
 	provider, err := oidc.NewProvider(ctx, s.cfg.GoogleIssuer)
 	if err != nil {
 		return nil, fmt.Errorf("discovering google provider: %w", err)

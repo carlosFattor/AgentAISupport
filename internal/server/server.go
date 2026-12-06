@@ -81,9 +81,9 @@ type Server struct {
 	log        *slog.Logger
 	router     *gin.Engine
 
-	store    *store.Store
-	identity *identity.Service
-	mcp      http.Handler
+	store *store.Store
+	users *identity.Service
+	mcp   http.Handler
 
 	googleMu sync.Mutex
 	google   *googleClient
@@ -132,7 +132,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		signingKey: cfg.SigningKey,
 		log:        logger,
 		store:      st,
-		identity:   identity.NewService(st, cfg.AdminSubjects),
+		users:      identity.NewService(st, cfg.AdminSubjects),
 	}
 	s.mcp = s.newMCPHandler()
 	s.router = s.newRouter()
@@ -147,7 +147,7 @@ func (s *Server) Close() { s.store.Close() }
 func (s *Server) newRouter() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	r.Use(gin.Recovery())
+	r.Use(s.recoverPanics, s.logRequests)
 	r.RedirectTrailingSlash = false
 	r.RedirectFixedPath = false
 
@@ -163,6 +163,33 @@ func (s *Server) newRouter() *gin.Engine {
 	r.POST("/token", gin.WrapF(s.token))
 	r.Any("/mcp", gin.WrapH(s.mcp))
 	return r
+}
+
+// logRequests writes one structured line per request. Only the path is
+// logged, never the query string, which can carry codes, state and tokens.
+func (s *Server) logRequests(c *gin.Context) {
+	start := time.Now()
+	c.Next()
+	s.log.Info("request",
+		"method", c.Request.Method,
+		"path", c.Request.URL.Path,
+		"status", c.Writer.Status(),
+		"duration_ms", time.Since(start).Milliseconds(),
+	)
+}
+
+// recoverPanics turns a panic into a logged 500 instead of a dead connection.
+func (s *Server) recoverPanics(c *gin.Context) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.log.Error("panic while handling a request", "panic", rec, "path", c.Request.URL.Path)
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
+				"error":             "server_error",
+				"error_description": "the server could not complete the request",
+			})
+		}
+	}()
+	c.Next()
 }
 
 // readiness fails while the database is unreachable so traffic is not sent to

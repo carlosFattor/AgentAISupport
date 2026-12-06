@@ -20,6 +20,17 @@ func userFrom(ctx context.Context) (identity.User, bool) {
 	return u, ok
 }
 
+// actor returns the authenticated caller. The bearer middleware always sets
+// it, so its absence is a wiring bug that must fail closed.
+func (s *Server) actor(ctx context.Context) (identity.User, error) {
+	u, ok := userFrom(ctx)
+	if !ok {
+		s.log.Error("tool called without an authenticated user")
+		return identity.User{}, identity.ErrForbidden
+	}
+	return u, nil
+}
+
 // adminTools are listed only to ADMINs. Every one of them is also re-checked
 // in the identity service, so hiding is a courtesy and not the control.
 var adminTools = []string{"list_users", "set_user_role", "set_user_active"}
@@ -62,7 +73,10 @@ type toolError struct {
 }
 
 func (e *toolError) Error() string {
-	b, _ := json.Marshal(e)
+	b, err := json.Marshal(e)
+	if err != nil {
+		return e.Code
+	}
 	return string(b)
 }
 
@@ -100,7 +114,10 @@ func (s *Server) newMCPHandler() http.Handler {
 		Name:        "whoami",
 		Description: "Returns the identity of the authenticated caller.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, whoamiOutput, error) {
-		u, _ := userFrom(ctx)
+		u, err := s.actor(ctx)
+		if err != nil {
+			return nil, whoamiOutput{}, s.toolFailure(err)
+		}
 		return nil, whoamiOutput{UserID: u.ID, DisplayName: u.DisplayName, Email: u.Email, Role: string(u.Role)}, nil
 	})
 
@@ -108,8 +125,11 @@ func (s *Server) newMCPHandler() http.Handler {
 		Name:        "list_users",
 		Description: "ADMIN only. Lists every user with their role and status.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listUsersOutput, error) {
-		actor, _ := userFrom(ctx)
-		users, err := s.identity.ListUsers(ctx, actor.ID)
+		actor, err := s.actor(ctx)
+		if err != nil {
+			return nil, listUsersOutput{}, s.toolFailure(err)
+		}
+		users, err := s.users.ListUsers(ctx, actor.ID)
 		if err != nil {
 			return nil, listUsersOutput{}, s.toolFailure(err)
 		}
@@ -124,26 +144,34 @@ func (s *Server) newMCPHandler() http.Handler {
 		Name:        "set_user_role",
 		Description: "ADMIN only. Changes another user's role to ADMIN or USER.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setRoleInput) (*mcp.CallToolResult, userOutput, error) {
-		actor, _ := userFrom(ctx)
-		role, err := identity.ParseRole(in.Role)
-		if err == nil {
-			err = s.identity.SetRole(ctx, actor.ID, in.UserID, role)
-		}
+		actor, err := s.actor(ctx)
 		if err != nil {
 			return nil, userOutput{}, s.toolFailure(err)
 		}
-		return s.changedUser(ctx, actor.ID, in.UserID)
+		role, err := identity.ParseRole(in.Role)
+		if err != nil {
+			return nil, userOutput{}, s.toolFailure(err)
+		}
+		changed, err := s.users.SetRole(ctx, actor.ID, in.UserID, role)
+		if err != nil {
+			return nil, userOutput{}, s.toolFailure(err)
+		}
+		return nil, toUserOutput(changed), nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "set_user_active",
 		Description: "ADMIN only. Activates or deactivates another user; deactivation takes effect immediately.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setActiveInput) (*mcp.CallToolResult, userOutput, error) {
-		actor, _ := userFrom(ctx)
-		if err := s.identity.SetActive(ctx, actor.ID, in.UserID, in.Active); err != nil {
+		actor, err := s.actor(ctx)
+		if err != nil {
 			return nil, userOutput{}, s.toolFailure(err)
 		}
-		return s.changedUser(ctx, actor.ID, in.UserID)
+		changed, err := s.users.SetActive(ctx, actor.ID, in.UserID, in.Active)
+		if err != nil {
+			return nil, userOutput{}, s.toolFailure(err)
+		}
+		return nil, toUserOutput(changed), nil
 	})
 
 	srv.AddReceivingMiddleware(hideAdminToolsFromUsers)
@@ -152,20 +180,6 @@ func (s *Server) newMCPHandler() http.Handler {
 		func(*http.Request) *mcp.Server { return srv },
 		&mcp.StreamableHTTPOptions{Stateless: true},
 	))
-}
-
-// changedUser reports the user as it is after a successful change.
-func (s *Server) changedUser(ctx context.Context, actorID, targetID string) (*mcp.CallToolResult, userOutput, error) {
-	users, err := s.identity.ListUsers(ctx, actorID)
-	if err != nil {
-		return nil, userOutput{}, s.toolFailure(err)
-	}
-	for _, u := range users {
-		if u.ID == targetID {
-			return nil, toUserOutput(u), nil
-		}
-	}
-	return nil, userOutput{}, s.toolFailure(identity.ErrNotFound)
 }
 
 // hideAdminToolsFromUsers filters tools/list by the caller's current role.
@@ -211,7 +225,7 @@ func (s *Server) requireBearer(next http.Handler) http.Handler {
 			s.challenge(w, "invalid_token", err.Error())
 			return
 		}
-		u, err := s.identity.Authenticate(r.Context(), userID)
+		u, err := s.users.Authenticate(r.Context(), userID)
 		switch {
 		case errors.Is(err, identity.ErrNotFound):
 			s.challenge(w, "invalid_token", "the token does not belong to a known user")

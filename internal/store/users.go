@@ -124,7 +124,10 @@ func (s *Store) List(ctx context.Context) ([]identity.User, error) {
 		}
 		users = append(users, u)
 	}
-	return users, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading users: %w", err)
+	}
+	return users, nil
 }
 
 func (s *Store) SetRole(ctx context.Context, id string, role identity.Role) error {

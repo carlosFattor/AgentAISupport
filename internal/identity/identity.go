@@ -117,31 +117,38 @@ func (s *Service) ListUsers(ctx context.Context, actorID string) ([]User, error)
 	return s.repo.List(ctx)
 }
 
-// SetRole changes another user's role. An ADMIN cannot change their own role,
-// so the platform cannot be left without administration by accident.
-func (s *Service) SetRole(ctx context.Context, actorID, targetID string, role Role) error {
+// SetRole changes another user's role and returns the user as it is now. An
+// ADMIN cannot change their own role, so the platform cannot be left without
+// administration by accident.
+func (s *Service) SetRole(ctx context.Context, actorID, targetID string, role Role) (User, error) {
 	if err := s.requireAdmin(ctx, actorID); err != nil {
-		return err
+		return User{}, err
 	}
 	if _, err := ParseRole(string(role)); err != nil {
-		return err
+		return User{}, err
 	}
 	if actorID == targetID {
-		return fmt.Errorf("%w: you cannot change your own role", ErrConflict)
+		return User{}, fmt.Errorf("%w: you cannot change your own role", ErrConflict)
 	}
-	return s.repo.SetRole(ctx, targetID, role)
+	if err := s.repo.SetRole(ctx, targetID, role); err != nil {
+		return User{}, err
+	}
+	return s.repo.Get(ctx, targetID)
 }
 
-// SetActive activates or deactivates another user. An ADMIN cannot change
-// their own status.
-func (s *Service) SetActive(ctx context.Context, actorID, targetID string, active bool) error {
+// SetActive activates or deactivates another user and returns the user as it
+// is now. An ADMIN cannot change their own status.
+func (s *Service) SetActive(ctx context.Context, actorID, targetID string, active bool) (User, error) {
 	if err := s.requireAdmin(ctx, actorID); err != nil {
-		return err
+		return User{}, err
 	}
 	if actorID == targetID {
-		return fmt.Errorf("%w: you cannot change your own status", ErrConflict)
+		return User{}, fmt.Errorf("%w: you cannot change your own status", ErrConflict)
 	}
-	return s.repo.SetActive(ctx, targetID, active)
+	if err := s.repo.SetActive(ctx, targetID, active); err != nil {
+		return User{}, err
+	}
+	return s.repo.Get(ctx, targetID)
 }
 
 func (s *Service) requireAdmin(ctx context.Context, actorID string) error {
