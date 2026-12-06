@@ -13,6 +13,12 @@ import (
 
 var bob = identity{Sub: "google-sub-bob", Email: "bob@example.com", Name: "Bob"}
 
+var root = identity{Sub: "google-sub-root", Email: "root@example.com", Name: "Root"}
+
+func withAdmins(subjects ...string) func(*server.Config) {
+	return func(c *server.Config) { c.AdminSubjects = subjects }
+}
+
 func TestTwoUsersGetIndependentIdentities(t *testing.T) {
 	e := newEnv(t)
 	// Same OpenBot client on a shared machine, two different people.
@@ -69,12 +75,14 @@ func TestIdentityIsKeyedByGoogleSubjectNotEmail(t *testing.T) {
 }
 
 func TestDeactivatedUserLosesAccessImmediately(t *testing.T) {
-	e := newEnv(t)
+	e := newEnv(t, withAdmins(root.Sub))
 	bot := e.newOpenBot()
+	adminTokens := bot.login(root)
 	tk := bot.login(alice)
-	if err := e.srv.DeactivateUser(e.whoami(tk.Access).UserID); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCallTool(adminTokens.Access, "set_user_active", map[string]any{
+		"user_id": e.whoami(tk.Access).UserID,
+		"active":  false,
+	})
 
 	resp := e.rawMCP(tk.Access)
 	if resp.StatusCode != http.StatusForbidden {

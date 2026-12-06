@@ -32,19 +32,30 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	srv, err := server.New(server.Config{
+	refreshTTL, err := parseOptionalDuration("REFRESH_TOKEN_TTL")
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	srv, err := server.New(ctx, server.Config{
 		BaseURL:            os.Getenv("BASE_URL"),
+		DatabaseURL:        os.Getenv("DATABASE_URL"),
 		GoogleIssuer:       getenv("GOOGLE_ISSUER", "https://accounts.google.com"),
 		GoogleClientID:     os.Getenv("GOOGLE_CLIENT_ID"),
 		GoogleClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
 		AdminSubjects:      splitList(os.Getenv("ADMIN_SUBJECTS")),
 		SigningKey:         []byte(os.Getenv("SIGNING_KEY")),
 		AccessTokenTTL:     accessTTL,
+		RefreshTokenTTL:    refreshTTL,
 		Logger:             logger,
 	})
 	if err != nil {
 		return fmt.Errorf("configuring server: %w", err)
 	}
+	defer srv.Close()
 
 	httpServer := &http.Server{
 		Addr:              getenv("LISTEN_ADDR", ":8080"),
@@ -53,8 +64,6 @@ func run(logger *slog.Logger) error {
 		IdleTimeout:       2 * time.Minute,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

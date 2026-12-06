@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -63,11 +64,13 @@ func TestUnauthenticatedMCPCallReceivesAuthorizationChallenge(t *testing.T) {
 }
 
 func TestNewRejectsInsecureBaseURL(t *testing.T) {
-	_, err := server.New(server.Config{
+	_, err := server.New(context.Background(), server.Config{
 		BaseURL:            "http://agent.example.com",
+		DatabaseURL:        "postgres://unused",
 		GoogleIssuer:       "https://accounts.google.com",
 		GoogleClientID:     "id",
 		GoogleClientSecret: "secret",
+		SigningKey:         testSigningKey,
 	})
 	if err == nil {
 		t.Fatal("expected an error for a non-HTTPS, non-loopback base URL")

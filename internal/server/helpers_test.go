@@ -197,10 +197,14 @@ func randomString() string {
 type env struct {
 	t      *testing.T
 	ts     *httptest.Server
-	srv    *server.Server
 	google *fakeGoogle
 	clock  *fakeClock
 	logs   *syncBuffer
+	cfg    server.Config
+
+	mu        sync.Mutex
+	instances []*server.Server
+	next      int
 }
 
 type syncBuffer struct {
@@ -225,13 +229,14 @@ func newEnv(t *testing.T, mutate ...func(*server.Config)) *env {
 	e := &env{t: t, clock: &fakeClock{t: time.Now().Truncate(time.Second)}, logs: &syncBuffer{}}
 	e.google = newFakeGoogle(t, e.clock)
 
-	var handler http.Handler
+	// The test server stands in for the load balancer in front of one or more
+	// application instances that share a single database.
 	e.ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r)
+		e.pick().Handler().ServeHTTP(w, r)
 	}))
 	t.Cleanup(e.ts.Close)
 
-	cfg := server.Config{
+	e.cfg = server.Config{
 		BaseURL:            e.ts.URL,
 		GoogleIssuer:       e.google.ts.URL,
 		GoogleClientID:     googleClientID,
@@ -241,15 +246,58 @@ func newEnv(t *testing.T, mutate ...func(*server.Config)) *env {
 		Logger:             slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 	for _, m := range mutate {
-		m(&cfg)
+		m(&e.cfg)
 	}
-	srv, err := server.New(cfg)
-	if err != nil {
-		t.Fatalf("server.New: %v", err)
+	if e.cfg.DatabaseURL == "" {
+		e.cfg.DatabaseURL = newDatabase(t)
 	}
-	e.srv = srv
-	handler = srv.Handler()
+	e.addInstance()
+	t.Cleanup(e.closeInstances)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("server logs:\n%s", e.logs.String())
+		}
+	})
 	return e
+}
+
+// addInstance starts another application instance over the same database.
+func (e *env) addInstance() *server.Server {
+	e.t.Helper()
+	srv, err := server.New(context.Background(), e.cfg)
+	if err != nil {
+		e.t.Fatalf("server.New: %v", err)
+	}
+	e.mu.Lock()
+	e.instances = append(e.instances, srv)
+	e.mu.Unlock()
+	return srv
+}
+
+// restart stops every instance and starts a fresh one over the same database.
+func (e *env) restart() {
+	e.t.Helper()
+	e.closeInstances()
+	e.addInstance()
+}
+
+func (e *env) closeInstances() {
+	e.mu.Lock()
+	old := e.instances
+	e.instances = nil
+	e.next = 0
+	e.mu.Unlock()
+	for _, s := range old {
+		s.Close()
+	}
+}
+
+func (e *env) pick() *server.Server {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.instances[e.next%len(e.instances)]
+	e.next++
+	return s
 }
 
 func (e *env) getJSON(url string) map[string]any {
@@ -484,4 +532,26 @@ func (e *env) rawMCP(token string) *http.Response {
 		e.t.Fatal(err)
 	}
 	return resp
+}
+
+// callTool runs a tool the way OpenBot would and returns the raw result. A
+// protocol-level failure comes back as the error.
+func (e *env) callTool(token, name string, args map[string]any) (*mcp.CallToolResult, error) {
+	e.t.Helper()
+	session, err := e.connect(token)
+	if err != nil {
+		return nil, err
+	}
+	defer session.Close()
+	return session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+}
+
+// mustCallTool fails the test unless the tool call succeeds.
+func (e *env) mustCallTool(token, name string, args map[string]any) *mcp.CallToolResult {
+	e.t.Helper()
+	res, err := e.callTool(token, name, args)
+	if err != nil || res.IsError {
+		e.t.Fatalf("%s failed: err=%v result=%+v", name, err, res)
+	}
+	return res
 }

@@ -1,9 +1,10 @@
-// Package server is the Etapa 1 proof of concept: a remote MCP endpoint
-// protected by platform-issued OAuth tokens obtained through Google OIDC.
+// Package server is the HTTP application: a remote MCP endpoint protected by
+// platform-issued OAuth tokens obtained through Google OIDC, backed by
+// PostgreSQL.
 package server
 
 import (
-	"crypto/rand"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,25 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/carlosFattor/AgentAISupport/internal/identity"
+	"github.com/carlosFattor/AgentAISupport/internal/store"
+)
+
+const (
+	defaultAccessTokenTTL  = time.Hour
+	defaultRefreshTokenTTL = 7 * 24 * time.Hour
+	authCodeTTL            = 10 * time.Minute
+	loginTTL               = 10 * time.Minute
+
+	maxRegisteredClients = 1000
+	// RFC 7636 section 4.1 bounds on the PKCE code_verifier length.
+	minVerifierLen = 43
+	maxVerifierLen = 128
+
+	minSigningKeyLen = 32
 )
 
 // Config holds everything the server needs from its environment.
@@ -22,21 +42,30 @@ type Config struct {
 	// It must be HTTPS unless it points at a loopback host.
 	BaseURL string
 
+	// DatabaseURL is the PostgreSQL connection string. Migrations are applied
+	// at startup.
+	DatabaseURL string
+	// DBTimeout bounds every database operation; defaults to 5 seconds.
+	DBTimeout time.Duration
+
 	GoogleIssuer       string
 	GoogleClientID     string
 	GoogleClientSecret string
 
-	// AdminSubjects lists the Google subjects that receive the ADMIN role.
+	// AdminSubjects lists the Google subjects that are ADMIN at every login.
 	// Everyone else is provisioned as USER.
 	AdminSubjects []string
 
-	// SigningKey signs access tokens. A random key is generated when empty,
-	// which invalidates all tokens on restart.
+	// SigningKey signs access tokens and must be at least 32 bytes. It is
+	// mandatory: a per-boot random key would invalidate every access token on
+	// restart.
 	SigningKey []byte
 
-	// AccessTokenTTL is the access token lifetime; defaults to one hour.
-	// Short values are for exercising token renewal during manual tests.
+	// AccessTokenTTL defaults to one hour; short values are for exercising
+	// token renewal during manual tests.
 	AccessTokenTTL time.Duration
+	// RefreshTokenTTL defaults to seven days.
+	RefreshTokenTTL time.Duration
 
 	// Now is the clock; defaults to time.Now.
 	Now func() time.Time
@@ -44,22 +73,25 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// Server is the HTTP application: MCP endpoint plus OAuth authorization server.
+// Server wires the HTTP surface to the application services and storage.
 type Server struct {
 	cfg        Config
 	base       string
 	signingKey []byte
 	log        *slog.Logger
-	mux        *http.ServeMux
+	router     *gin.Engine
 
-	users *userStore
-	oauth *oauthState
+	store    *store.Store
+	identity *identity.Service
+	mcp      http.Handler
 
 	googleMu sync.Mutex
 	google   *googleClient
 }
 
-func New(cfg Config) (*Server, error) {
+// New validates the configuration, connects to PostgreSQL, applies migrations
+// and builds the HTTP handler.
+func New(ctx context.Context, cfg Config) (*Server, error) {
 	base, err := validateBaseURL(cfg.BaseURL)
 	if err != nil {
 		return nil, err
@@ -67,60 +99,81 @@ func New(cfg Config) (*Server, error) {
 	if cfg.GoogleIssuer == "" || cfg.GoogleClientID == "" || cfg.GoogleClientSecret == "" {
 		return nil, errors.New("google issuer, client id and client secret are required")
 	}
-	if cfg.Now == nil {
-		cfg.Now = time.Now
+	if len(cfg.SigningKey) < minSigningKeyLen {
+		return nil, fmt.Errorf("signing key must be at least %d bytes", minSigningKeyLen)
 	}
-	if cfg.AccessTokenTTL < 0 {
-		return nil, errors.New("access token lifetime must not be negative")
+	if cfg.DatabaseURL == "" {
+		return nil, errors.New("database URL is required")
+	}
+	if cfg.AccessTokenTTL < 0 || cfg.RefreshTokenTTL < 0 {
+		return nil, errors.New("token lifetimes must not be negative")
 	}
 	if cfg.AccessTokenTTL == 0 {
 		cfg.AccessTokenTTL = defaultAccessTokenTTL
+	}
+	if cfg.RefreshTokenTTL == 0 {
+		cfg.RefreshTokenTTL = defaultRefreshTokenTTL
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
 	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	key := cfg.SigningKey
-	if len(key) == 0 {
-		key = make([]byte, 32)
-		if _, err := rand.Read(key); err != nil {
-			return nil, fmt.Errorf("generating signing key: %w", err)
-		}
+
+	st, err := store.Open(ctx, cfg.DatabaseURL, cfg.DBTimeout)
+	if err != nil {
+		return nil, err
 	}
 	s := &Server{
 		cfg:        cfg,
 		base:       base,
-		signingKey: key,
+		signingKey: cfg.SigningKey,
 		log:        logger,
-		mux:        http.NewServeMux(),
-		users:      newUserStore(),
-		oauth:      newOAuthState(),
+		store:      st,
+		identity:   identity.NewService(st, cfg.AdminSubjects),
 	}
-	s.routes()
+	s.mcp = s.newMCPHandler()
+	s.router = s.newRouter()
 	return s, nil
 }
 
-func (s *Server) Handler() http.Handler { return s.mux }
+func (s *Server) Handler() http.Handler { return s.router }
 
-// DeactivateUser revokes a user's access immediately: their access tokens stop
-// working and refresh or login attempts are refused.
-func (s *Server) DeactivateUser(userID string) error {
-	if !s.users.setActive(userID, false) {
-		return fmt.Errorf("unknown user %q", userID)
-	}
-	s.log.Info("user deactivated", "user_id", userID)
-	return nil
+// Close releases the database connections.
+func (s *Server) Close() { s.store.Close() }
+
+func (s *Server) newRouter() *gin.Engine {
+	gin.SetMode(gin.ReleaseMode)
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.RedirectTrailingSlash = false
+	r.RedirectFixedPath = false
+
+	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
+	r.GET("/readyz", s.readiness)
+
+	r.GET("/.well-known/oauth-protected-resource", gin.WrapF(s.protectedResourceMetadata))
+	r.GET("/.well-known/oauth-protected-resource/mcp", gin.WrapF(s.protectedResourceMetadata))
+	r.GET("/.well-known/oauth-authorization-server", gin.WrapF(s.authorizationServerMetadata))
+	r.POST("/register", gin.WrapF(s.register))
+	r.GET("/authorize", gin.WrapF(s.authorize))
+	r.GET("/oauth/google/callback", gin.WrapF(s.googleCallback))
+	r.POST("/token", gin.WrapF(s.token))
+	r.Any("/mcp", gin.WrapH(s.mcp))
+	return r
 }
 
-func (s *Server) routes() {
-	s.mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.protectedResourceMetadata)
-	s.mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", s.protectedResourceMetadata)
-	s.mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.authorizationServerMetadata)
-	s.mux.HandleFunc("POST /register", s.register)
-	s.mux.HandleFunc("GET /authorize", s.authorize)
-	s.mux.HandleFunc("GET /oauth/google/callback", s.googleCallback)
-	s.mux.HandleFunc("POST /token", s.token)
-	s.mux.Handle("/mcp", s.mcpHandler())
+// readiness fails while the database is unreachable so traffic is not sent to
+// an instance that cannot serve it. Liveness (/healthz) never touches it.
+func (s *Server) readiness(c *gin.Context) {
+	if err := s.store.Ping(c.Request.Context()); err != nil {
+		s.log.Warn("readiness check failed", "error", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unavailable"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ready"})
 }
 
 func validateBaseURL(raw string) (string, error) {

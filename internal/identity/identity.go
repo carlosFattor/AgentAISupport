@@ -1,0 +1,156 @@
+// Package identity holds the application services for users and roles. All
+// authorization decisions about who may manage whom live here, so every
+// surface (MCP today, others later) inherits the same rules.
+package identity
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+)
+
+type Role string
+
+const (
+	RoleUser  Role = "USER"
+	RoleAdmin Role = "ADMIN"
+)
+
+// ParseRole accepts only the roles that exist.
+func ParseRole(s string) (Role, error) {
+	switch r := Role(s); r {
+	case RoleUser, RoleAdmin:
+		return r, nil
+	default:
+		return "", fmt.Errorf("%w: role must be %s or %s", ErrInvalidArgument, RoleUser, RoleAdmin)
+	}
+}
+
+type User struct {
+	ID          string
+	DisplayName string
+	Email       string
+	Role        Role
+	Active      bool
+}
+
+var (
+	ErrNotFound        = errors.New("user not found")
+	ErrForbidden       = errors.New("this action requires the ADMIN role")
+	ErrInactive        = errors.New("this account is deactivated")
+	ErrInvalidArgument = errors.New("invalid argument")
+	ErrConflict        = errors.New("conflict")
+)
+
+// SignInInput is what the repository needs to provision or refresh a user.
+type SignInInput struct {
+	Provider    string
+	Subject     string
+	Email       string
+	DisplayName string
+	// ForceRole, when set, is written even if the user already exists.
+	ForceRole Role
+}
+
+// Repository is the persistence the service needs. It is implemented by the
+// PostgreSQL store.
+type Repository interface {
+	// SignIn creates the user on first sight of provider+subject, refreshes the
+	// profile on later logins, and applies ForceRole when set. Safe to call
+	// concurrently for the same identity.
+	SignIn(ctx context.Context, in SignInInput) (User, error)
+	// Get returns ErrNotFound when the user does not exist.
+	Get(ctx context.Context, id string) (User, error)
+	List(ctx context.Context) ([]User, error)
+	// SetRole and SetActive return ErrNotFound when the user does not exist.
+	SetRole(ctx context.Context, id string, role Role) error
+	SetActive(ctx context.Context, id string, active bool) error
+}
+
+type Service struct {
+	repo          Repository
+	adminSubjects []string
+}
+
+// NewService builds the service. Google subjects in adminSubjects are ADMIN at
+// every login; everyone else is provisioned as USER.
+func NewService(repo Repository, adminSubjects []string) *Service {
+	return &Service{repo: repo, adminSubjects: adminSubjects}
+}
+
+// SignIn provisions or refreshes the user behind an external identity and
+// refuses deactivated accounts.
+func (s *Service) SignIn(ctx context.Context, provider, subject, email, name string) (User, error) {
+	in := SignInInput{Provider: provider, Subject: subject, Email: email, DisplayName: name}
+	if slices.Contains(s.adminSubjects, subject) {
+		in.ForceRole = RoleAdmin
+	}
+	u, err := s.repo.SignIn(ctx, in)
+	if err != nil {
+		return User{}, err
+	}
+	if !u.Active {
+		return User{}, ErrInactive
+	}
+	return u, nil
+}
+
+// Authenticate loads the user behind a validated access token and refuses
+// unknown or deactivated accounts. Role and status are read from storage on
+// every call, never from the token.
+func (s *Service) Authenticate(ctx context.Context, id string) (User, error) {
+	u, err := s.repo.Get(ctx, id)
+	if err != nil {
+		return User{}, err
+	}
+	if !u.Active {
+		return u, ErrInactive
+	}
+	return u, nil
+}
+
+func (s *Service) ListUsers(ctx context.Context, actorID string) ([]User, error) {
+	if err := s.requireAdmin(ctx, actorID); err != nil {
+		return nil, err
+	}
+	return s.repo.List(ctx)
+}
+
+// SetRole changes another user's role. An ADMIN cannot change their own role,
+// so the platform cannot be left without administration by accident.
+func (s *Service) SetRole(ctx context.Context, actorID, targetID string, role Role) error {
+	if err := s.requireAdmin(ctx, actorID); err != nil {
+		return err
+	}
+	if _, err := ParseRole(string(role)); err != nil {
+		return err
+	}
+	if actorID == targetID {
+		return fmt.Errorf("%w: you cannot change your own role", ErrConflict)
+	}
+	return s.repo.SetRole(ctx, targetID, role)
+}
+
+// SetActive activates or deactivates another user. An ADMIN cannot change
+// their own status.
+func (s *Service) SetActive(ctx context.Context, actorID, targetID string, active bool) error {
+	if err := s.requireAdmin(ctx, actorID); err != nil {
+		return err
+	}
+	if actorID == targetID {
+		return fmt.Errorf("%w: you cannot change your own status", ErrConflict)
+	}
+	return s.repo.SetActive(ctx, targetID, active)
+}
+
+func (s *Service) requireAdmin(ctx context.Context, actorID string) error {
+	actor, err := s.Authenticate(ctx, actorID)
+	if err != nil {
+		return err
+	}
+	if actor.Role != RoleAdmin {
+		return ErrForbidden
+	}
+	return nil
+}
