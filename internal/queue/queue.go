@@ -49,7 +49,11 @@ const (
 	StatusFailed    Status = "failed"
 )
 
-var ErrNotFound = errors.New("job not found")
+var (
+	ErrNotFound = errors.New("job not found")
+	// ErrIdempotencyConflict means the key was already used for another kind of job.
+	ErrIdempotencyConflict = errors.New("idempotency key conflict")
+)
 
 type Job struct {
 	ID      string
@@ -174,8 +178,17 @@ func (q *Queue) enqueue(ctx context.Context, db querier, p EnqueueParams) (Job, 
 		ON CONFLICT (idempotency_key) DO NOTHING
 		RETURNING `+jobColumns, p.Kind, payload, now, key))
 	if errors.Is(err, pgx.ErrNoRows) && p.IdempotencyKey != "" {
-		job, err = scanJob(db.QueryRow(ctx,
+		existing, lookupErr := scanJob(db.QueryRow(ctx,
 			`SELECT `+jobColumns+` FROM jobs WHERE idempotency_key = $1`, p.IdempotencyKey))
+		if lookupErr != nil {
+			return Job{}, fmt.Errorf("finding the job for the idempotency key: %w", lookupErr)
+		}
+		if existing.Kind != p.Kind {
+			return Job{}, fmt.Errorf("%w: the idempotency key belongs to a %q job, not %q",
+				ErrIdempotencyConflict, existing.Kind, p.Kind)
+		}
+		q.log.Info("job already enqueued", "job_id", existing.ID, "kind", existing.Kind)
+		return existing, nil
 	}
 	if err != nil {
 		return Job{}, fmt.Errorf("enqueueing job: %w", err)
@@ -319,7 +332,7 @@ func (q *Queue) fail(ctx context.Context, c claimed, cause error, permanent bool
 		return tag.RowsAffected() == 1, false, nil
 	}
 
-	retryAt := now.Add(backoff[c.Attempt-1])
+	retryAt := now.Add(backoff[min(c.Attempt, len(backoff))-1])
 	tag, err := q.pool.Exec(ctx, `
 		UPDATE jobs SET status = 'pending', run_after = $3, last_error = $4,
 		       lease_expires_at = NULL, lease_token = NULL, leased_by = NULL
@@ -330,12 +343,12 @@ func (q *Queue) fail(ctx context.Context, c claimed, cause error, permanent bool
 	return tag.RowsAffected() == 1, true, nil
 }
 
-// truncate shortens s to at most max bytes without splitting a character.
-func truncate(s string, max int) string {
-	if len(s) <= max {
+// truncate shortens s to at most limit bytes without splitting a character.
+func truncate(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
-	cut := max
+	cut := limit
 	for cut > 0 && s[cut]&0xC0 == 0x80 { // do not stop inside a multi-byte character
 		cut--
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -74,7 +75,14 @@ func (w *Worker) Register(kind string, h Handler) {
 	w.handlers[kind] = h
 }
 
-func (w *Worker) handlerFor(kind string) (Handler, []string) {
+func (w *Worker) handlerFor(kind string) Handler {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.handlers[kind]
+}
+
+// kinds lists the job kinds this worker has handlers for.
+func (w *Worker) kinds() []string {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	kinds := make([]string, 0, len(w.handlers))
@@ -82,7 +90,7 @@ func (w *Worker) handlerFor(kind string) (Handler, []string) {
 		kinds = append(kinds, k)
 	}
 	slices.Sort(kinds)
-	return w.handlers[kind], kinds
+	return kinds
 }
 
 // RunOnce claims and processes at most one job and reports whether it did any
@@ -90,7 +98,7 @@ func (w *Worker) handlerFor(kind string) (Handler, []string) {
 // and its result recorded even if ctx is cancelled, so a shutdown never
 // abandons a job half-recorded.
 func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
-	_, kinds := w.handlerFor("")
+	kinds := w.kinds()
 	if len(kinds) == 0 {
 		return false, nil
 	}
@@ -109,8 +117,7 @@ func (w *Worker) process(ctx context.Context, c claimed) {
 	log := w.q.log.With("job_id", c.ID, "kind", c.Kind, "attempt", c.Attempt, "worker", w.cfg.ID)
 	log.Info("job claimed", "lease_expires_at", c.LeaseExpiresAt)
 
-	handler, _ := w.handlerFor(c.Kind)
-	err := w.run(ctx, handler, c.Job)
+	err := w.run(ctx, w.handlerFor(c.Kind), c.Job)
 
 	switch {
 	case err == nil:
@@ -146,7 +153,11 @@ func (w *Worker) run(ctx context.Context, h Handler, job Job) (err error) {
 	defer cancel()
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("handler panic: %v", r)
+			// Only the type is kept: the value can carry payload or secrets, and
+			// it would end up in last_error and the logs. The stack shows where.
+			w.q.log.Error("handler panicked", "job_id", job.ID, "kind", job.Kind,
+				"panic_type", fmt.Sprintf("%T", r), "stack", string(debug.Stack()))
+			err = fmt.Errorf("handler panic (%T)", r)
 		}
 	}()
 	return h(ctx, job)

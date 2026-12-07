@@ -47,6 +47,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	shutdownGrace, err := parseOptionalDuration("WORKER_SHUTDOWN_GRACE")
+	if err != nil {
+		return err
+	}
 	concurrency, err := parseOptionalInt("WORKER_CONCURRENCY")
 	if err != nil {
 		return err
@@ -83,9 +87,10 @@ func run(logger *slog.Logger) error {
 	// The worker shares this process. No handler is registered yet, so it is
 	// idle until a feature (investigations) registers one.
 	worker := queue.NewWorker(srv.Queue(), queue.WorkerConfig{
-		ID:           workerID(),
-		Concurrency:  concurrency,
-		PollInterval: pollInterval,
+		ID:            workerID(),
+		Concurrency:   concurrency,
+		PollInterval:  pollInterval,
+		ShutdownGrace: shutdownGrace,
 	})
 	workerDone := make(chan struct{})
 	go func() {

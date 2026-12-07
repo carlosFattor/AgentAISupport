@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -82,15 +83,18 @@ func NewDatabase(t *testing.T) string {
 // DropDatabase removes a database, disconnecting anyone still using it.
 func DropDatabase(name string) {
 	ctx := context.Background()
-	admin, err := pgx.Connect(ctx, pg.adminURL)
-	if err != nil {
-		return
-	}
-	defer admin.Close(ctx)
 	if !safeIdentifier(name) {
 		return
 	}
-	_, _ = admin.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS "%s" WITH (FORCE)`, name))
+	admin, err := pgx.Connect(ctx, pg.adminURL)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "testkit: could not drop database %s: %v\n", name, err)
+		return
+	}
+	defer admin.Close(ctx)
+	if _, err := admin.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS "%s" WITH (FORCE)`, name)); err != nil {
+		fmt.Fprintf(os.Stderr, "testkit: could not drop database %s: %v\n", name, err)
+	}
 }
 
 func safeIdentifier(s string) bool {
@@ -99,7 +103,9 @@ func safeIdentifier(s string) bool {
 
 func randomHex() string {
 	b := make([]byte, 6)
-	_, _ = rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // the system random source failing is not recoverable
+	}
 	return hex.EncodeToString(b)
 }
 

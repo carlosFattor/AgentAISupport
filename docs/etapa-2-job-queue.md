@@ -23,7 +23,7 @@ stateDiagram-v2
 | Backoff after a failed attempt | 10 s after the first, 30 s after the second |
 | Lease | 10 minutes; the handler's context is cancelled shortly before it ends |
 | Permanent failure | `queue.Permanent(err)` fails the job at once |
-| Panic in a handler | recovered, treated as a transient failure |
+| Panic in a handler | recovered and treated as a transient failure; only the panic's type is recorded and logged (the value can carry secrets), plus the stack in the logs |
 | Recorded error | truncated to 1024 bytes; handlers must not put secrets in errors |
 
 The glossary lists backoff steps of 10 s, 30 s and 90 s but only three attempts, which allow two waits. The 90 s step is kept in the schedule and is unused unless the attempt limit is raised.
@@ -64,11 +64,15 @@ The server starts one worker next to the HTTP server. No handler is registered y
 | --- | --- |
 | `WORKER_CONCURRENCY` | Jobs processed at once (default 1). |
 | `WORKER_POLL_INTERVAL` | How long an idle loop waits before looking again (default `2s`). |
+| `WORKER_SHUTDOWN_GRACE` | How long shutdown waits for running jobs (default `30s`). |
 
 On shutdown the worker stops claiming and waits up to 30 seconds for running handlers. A running handler is not cancelled by shutdown, only by its lease deadline. Jobs still running after the grace period stay leased and are recovered when the lease expires.
 
 ## Known gaps
 
+- **Clock skew.** Lease expiry and retry times use the application clock (injected for tests), not the database clock. With several nodes whose clocks drift, a worker can see a live lease as expired; the lease token still stops the first worker from overwriting the result, but the job may run twice. Run nodes with synchronized clocks.
+- **Lease and investigation timeout.** The handler is cancelled 10 seconds before the 10-minute lease ends. The investigation feature must either run its own 10-minute timeout inside that window or ask for a longer lease.
+- **Idempotency key.** A repeated key returns the existing job; a different kind under the same key is an error, a different payload is ignored.
 - The lease is fixed at 10 minutes and is not renewed. A handler that needs longer is cancelled and retried.
 - Old finished jobs are not purged yet.
 - There is no limit on queue depth, per-user concurrency or start rate; those belong to the investigation feature.

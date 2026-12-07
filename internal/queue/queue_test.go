@@ -188,6 +188,17 @@ func TestEnqueueWithTheSameIdempotencyKeyReturnsTheExistingJob(t *testing.T) {
 	}
 }
 
+func TestReusingAnIdempotencyKeyForAnotherKindIsAnError(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if _, err := r.queue.Enqueue(ctx, queue.EnqueueParams{Kind: "echo", IdempotencyKey: "k"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.queue.Enqueue(ctx, queue.EnqueueParams{Kind: "other", IdempotencyKey: "k"}); err == nil {
+		t.Fatal("the same key for a different kind must not silently return the old job")
+	}
+}
+
 func TestEnqueueRejectsAJobWithoutAKind(t *testing.T) {
 	r := newRig(t)
 	if _, err := r.queue.Enqueue(context.Background(), queue.EnqueueParams{}); err == nil {

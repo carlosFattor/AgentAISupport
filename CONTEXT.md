@@ -269,22 +269,23 @@ Limitations:
 
 ### Job
 
-An async work item representing the execution of an investigation. Jobs are managed by a queue in PostgreSQL and processed by a worker pool.
+An async work item, such as the execution of an investigation. Jobs are managed by a queue in PostgreSQL and processed by a worker pool. The queue is generic: a job has a **kind**, and a handler is registered per kind. Investigations will be one kind.
 
 **Key properties:**
 - **ID**: Unique identifier (UUID)
-- **Investigation ID**: Which investigation this executes
+- **Kind** and **Payload**: What the job is and its structured input. A job for an investigation carries the **Investigation ID** in its payload.
+- **Idempotency key** (optional): Enqueueing twice with the same key returns the same job
 - **Status**: pending, running, completed, failed
-- **Attempt**: 1–3 (retries)
+- **Attempt**: Number of times the job has been claimed, 0 until first claimed, at most 3
 - **Started at**, **completed at**: Timestamps
-- **Error**: Failure reason (if failed)
-- **Lease**: Timestamp for lease-based concurrency control
+- **Error**: Last failure reason (truncated, never holds secrets)
+- **Lease**: Expiry timestamp for lease-based concurrency control, plus an internal token that only the current holder of the lease can use to finish the job
 
 **Characteristics:**
 - Stateless per retry; restarted from scratch if transient failure
-- Max 3 attempts with exponential backoff (10s, 30s, 90s)
+- Max 3 attempts; waits of 10s then 30s between them (the 90s step of the schedule is unused unless the limit is raised)
 - After 3 failures, marked failed; human escalation needed
-- Leased for 10 minutes; abandoned leases are picked up by another worker
+- Leased for 10 minutes; abandoned leases are picked up by another worker as a new attempt
 
 ---
 

@@ -24,4 +24,3 @@ CREATE TABLE jobs (
 
 CREATE INDEX jobs_claim_pending_idx ON jobs (run_after, created_at) WHERE status = 'pending';
 CREATE INDEX jobs_claim_running_idx ON jobs (lease_expires_at) WHERE status = 'running';
-CREATE INDEX jobs_kind_idx ON jobs (kind, status);

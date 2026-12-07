@@ -372,3 +372,40 @@ func TestAJobStillRunningAfterTheGracePeriodIsRecoveredByLeaseExpiry(t *testing.
 	}
 	b.release <- nil // let the abandoned goroutine finish
 }
+
+func TestAStaleWorkerCannotCompleteAJobAnotherWorkerFailedOrFinished(t *testing.T) {
+	r := newRig(t)
+	job := r.enqueue("slow")
+	a := newBlocker()
+	waitA := runInBackground(t, r.worker("a", map[string]queue.Handler{"slow": a.handler}))
+	waitStarted(t, a)
+
+	// Worker b takes over and fails permanently; the job is final.
+	r.clock.Advance(queue.LeaseDuration + time.Second)
+	r.mustRun(r.worker("b", map[string]queue.Handler{"slow": func(context.Context, queue.Job) error {
+		return queue.Permanent(errors.New("bad input"))
+	}}))
+
+	a.release <- nil // the stale worker now reports success
+	waitA()
+	if got := r.get(job.ID); got.Status != queue.StatusFailed || got.LastError != "bad input" {
+		t.Fatalf("a stale success overwrote the result of the current owner: %+v", got)
+	}
+}
+
+func TestAPanicValueNeverReachesTheRecordedErrorOrTheLogs(t *testing.T) {
+	r := newRig(t)
+	job := r.enqueue("risky")
+	w := r.worker("w", map[string]queue.Handler{"risky": func(context.Context, queue.Job) error {
+		panic("super-secret-token-123")
+	}})
+
+	r.mustRun(w)
+	got := r.get(job.ID)
+	if !strings.Contains(got.LastError, "panic") {
+		t.Fatalf("last error = %q, want it to say the handler panicked", got.LastError)
+	}
+	if strings.Contains(got.LastError, "super-secret-token-123") || strings.Contains(r.logs.String(), "super-secret-token-123") {
+		t.Fatal("the panic value must not be stored or logged: it can carry payload or secrets")
+	}
+}
