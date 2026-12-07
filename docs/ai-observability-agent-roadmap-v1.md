@@ -522,7 +522,11 @@ na V1.
                           permissões disponíveis  
 
   Cobertura das APIs      Selecionar APIs e       3
-  Dynatrace               consultas necessárias   
+  Dynatrace               consultas necessárias
+                          Opção: SDK Go do
+                          dtctl, ver pesquisa
+                          em docs/research-
+                          dynatrace-for-ai.md
 
   Correlação de           Definir estratégia para 3 e 4
   telemetria              relacionar serviços,    
