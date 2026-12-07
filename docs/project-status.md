@@ -1,0 +1,145 @@
+# Project status
+
+AI Observability Agent V1, as of 2026-12-07. Roadmap: [ai-observability-agent-roadmap-v1.md](./ai-observability-agent-roadmap-v1.md). Specs: #1 (V1), #2 (Etapa 1), #3, #4 and #5 (Etapa 2).
+
+## Roadmap progress
+
+```mermaid
+flowchart LR
+    E1["Etapa 1<br/>POC OpenBot + MCP + Google auth<br/>DONE, GO decision"]:::done
+    E2["Etapa 2<br/>Backend foundation<br/>DONE, 3 slices"]:::done
+    E3["Etapa 3<br/>Dynatrace and Grafana connectors<br/>NOT STARTED"]:::todo
+    E4["Etapa 4<br/>Investigation agent with Eino<br/>NOT STARTED"]:::todo
+    E5["Etapa 5<br/>Full OpenBot integration<br/>NOT STARTED"]:::todo
+    E6["Etapa 6<br/>Production readiness<br/>NOT STARTED"]:::todo
+
+    E1 --> E2 --> E3 --> E4 --> E5 --> E6
+
+    classDef done fill:#d4edda,stroke:#2e7d32,color:#000
+    classDef todo fill:#f5f5f5,stroke:#9e9e9e,color:#000
+```
+
+| Stage | What exists | Open points |
+| --- | --- | --- |
+| 1. POC | Remote MCP over Streamable HTTP, OAuth for OpenBot, Google sign-in, two-user isolation, token renewal, all validated with the real OpenBot desktop app | HTTPS not exercised (only `localhost`); PolyForm license accepted for personal use |
+| 2. Foundation | PostgreSQL identity and tokens, RBAC (ADMIN and USER) with admin tools, append-only audit log with a read tool, generic job queue and worker | No job handler yet; no rate limiting; see the known gaps in the Etapa 2 docs |
+| 3 to 6 | Nothing yet | Needs Dynatrace and Grafana access, the LLM workflow, the investigation tools and a deployment target |
+
+## What the running system looks like today
+
+```mermaid
+flowchart TD
+    User(["User"]) --> OpenBot["OpenBot desktop app"]
+    OpenBot -->|"MCP over Streamable HTTP, bearer token"| MCP
+    OpenBot -->|"OAuth: discovery, register, authorize, token"| OAuth
+    OpenBot -.->|"browser sign-in"| Google[("Google OIDC")]
+    OAuth -->|"authorization code and ID token"| Google
+
+    subgraph Server["Go server: cmd/server, Gin router"]
+        direction TB
+        Ops["/healthz and /readyz"]
+        OAuth["OAuth endpoints<br/>PKCE, dynamic client registration,<br/>rotating refresh tokens"]
+        MCP["MCP endpoint /mcp<br/>whoami for everyone<br/>list_users, set_user_role, set_user_active,<br/>list_audit_logs for ADMIN only"]
+        Identity["identity service<br/>users, roles, active status"]
+        Audit["audit service<br/>append-only log, one year visibility"]
+        Queue["job queue<br/>enqueue, claim, lease, retry"]
+        Worker["worker<br/>idle: no handler registered yet"]:::idle
+
+        OAuth --> Identity
+        MCP --> Identity
+        MCP --> Audit
+        OAuth --> Audit
+        Identity --> Audit
+        Worker --> Queue
+    end
+
+    Identity --> DB
+    Audit --> DB
+    OAuth --> DB
+    Queue --> DB
+    DB[("PostgreSQL<br/>users, user_identities, user_roles,<br/>oauth_clients, oauth_authorizations,<br/>oauth_tokens, audit_logs, jobs")]
+
+    Future["Investigation tools, connectors and agent<br/>Etapas 3 to 5"]:::todo -.->|"will register a handler and enqueue jobs"| Queue
+
+    classDef idle fill:#fff3cd,stroke:#b8860b,color:#000
+    classDef todo fill:#f5f5f5,stroke:#9e9e9e,color:#000,stroke-dasharray: 4 3
+```
+
+## Sign-in and a tool call
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as OpenBot
+    participant S as Server
+    participant G as Google
+    participant D as PostgreSQL
+
+    B->>S: POST /mcp without a token
+    S-->>B: 401 with the OAuth metadata location
+    B->>S: GET /.well-known/*, POST /register
+    S->>D: store the OAuth client
+    B->>S: GET /authorize with PKCE
+    S->>D: store the pending login, hashed
+    S-->>B: redirect to Google
+    B->>G: user signs in
+    G-->>S: callback with a code
+    S->>G: exchange the code, verify the ID token
+    S->>D: create or refresh the user and role, audit entries
+    S-->>B: redirect with a platform authorization code
+    B->>S: POST /token with the PKCE verifier
+    S->>D: consume the code, store the hashed refresh token
+    S-->>B: access token, 1 hour, and refresh token
+    B->>S: POST /mcp with the access token
+    S->>D: read the user, role and active flag
+    S-->>B: tool result
+    Note over B,S: When the access token expires, OpenBot sends the refresh token.<br/>It is consumed and replaced, so a replay is rejected.
+```
+
+## How a job will move
+
+The queue and worker exist and are tested; nothing enqueues jobs until investigations exist.
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: enqueue
+    pending --> running: claimed, lease 10 min
+    running --> completed: handler succeeds
+    running --> pending: transient failure, retry after 10 s then 30 s
+    running --> failed: permanent failure or third failed attempt
+    running --> running: lease expired, taken over as a new attempt
+    running --> failed: lease expired on the last attempt
+    completed --> [*]
+    failed --> [*]
+```
+
+## Code and branches
+
+| Area | Package | Docs |
+| --- | --- | --- |
+| HTTP, OAuth, MCP tools | `internal/server` | [Etapa 2 identity](./etapa-2-identity.md) |
+| Users and roles (RBAC rules) | `internal/identity` | same |
+| Audit log | `internal/audit` | same |
+| Job queue and worker | `internal/queue` | [Etapa 2 job queue](./etapa-2-job-queue.md) |
+| PostgreSQL access and migrations | `internal/store` | database diagram in the identity doc |
+| Test helpers | `internal/testkit` | |
+| POC report | | [POC Etapa 1](./poc-etapa-1.md) |
+
+The work is on local branches stacked on each other, not pushed yet:
+
+```mermaid
+gitGraph
+    commit id: "docs and skills (origin/main)"
+    branch feat/etapa-1-poc
+    commit id: "POC and report"
+    branch feat/etapa-2-identity-rbac
+    commit id: "PostgreSQL, tokens, RBAC"
+    branch feat/etapa-2-audit-log
+    commit id: "audit log"
+    branch feat/etapa-2-job-queue
+    commit id: "job queue and worker"
+```
+
+## Next step
+
+Etapa 3: the Dynatrace and Grafana connectors. It needs read-only access and credentials for test instances, the data sources and APIs to use, and a strategy for correlating services, logs, metrics and traces.
