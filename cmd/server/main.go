@@ -13,10 +13,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/carlosFattor/AgentAISupport/internal/queue"
 	"github.com/carlosFattor/AgentAISupport/internal/server"
 )
 
@@ -38,6 +40,14 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	dbTimeout, err := parseOptionalDuration("DB_TIMEOUT")
+	if err != nil {
+		return err
+	}
+	pollInterval, err := parseOptionalDuration("WORKER_POLL_INTERVAL")
+	if err != nil {
+		return err
+	}
+	concurrency, err := parseOptionalInt("WORKER_CONCURRENCY")
 	if err != nil {
 		return err
 	}
@@ -69,6 +79,27 @@ func run(logger *slog.Logger) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
+
+	// The worker shares this process. No handler is registered yet, so it is
+	// idle until a feature (investigations) registers one.
+	worker := queue.NewWorker(srv.Queue(), queue.WorkerConfig{
+		ID:           workerID(),
+		Concurrency:  concurrency,
+		PollInterval: pollInterval,
+	})
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		if err := worker.Run(ctx); err != nil {
+			logger.Error("worker stopped", "error", err)
+		}
+	}()
+	// Cancel first: when the HTTP server fails to start, nothing else would stop
+	// the worker, and waiting for it would hang.
+	defer func() {
+		stop()
+		<-workerDone
+	}()
 
 	go func() {
 		<-ctx.Done()
@@ -103,6 +134,27 @@ func parseOptionalDuration(key string) (time.Duration, error) {
 		return 0, fmt.Errorf("parsing %s: %w", key, err)
 	}
 	return d, nil
+}
+
+func parseOptionalInt(key string) (int, error) {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative integer, got %q", key, raw)
+	}
+	return n, nil
+}
+
+// workerID names this process's worker in logs and on the jobs it claims.
+func workerID() string {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "worker"
+	}
+	return host + "-" + strconv.Itoa(os.Getpid())
 }
 
 func splitList(s string) []string {

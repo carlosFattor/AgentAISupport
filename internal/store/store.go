@@ -49,6 +49,10 @@ func Open(ctx context.Context, databaseURL string, timeout time.Duration) (*Stor
 
 func (s *Store) Close() { s.pool.Close() }
 
+// Pool exposes the connection pool for modules that own their own tables, such
+// as the job queue.
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
 // Ping reports whether the database is reachable.
 func (s *Store) Ping(ctx context.Context) error {
 	ctx, cancel := s.op(ctx)

@@ -20,6 +20,7 @@ import (
 
 	"github.com/carlosFattor/AgentAISupport/internal/audit"
 	"github.com/carlosFattor/AgentAISupport/internal/identity"
+	"github.com/carlosFattor/AgentAISupport/internal/queue"
 	"github.com/carlosFattor/AgentAISupport/internal/store"
 )
 
@@ -85,6 +86,7 @@ type Server struct {
 	store *store.Store
 	users *identity.Service
 	audit *audit.Service
+	queue *queue.Queue
 	mcp   http.Handler
 
 	googleMu sync.Mutex
@@ -137,6 +139,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		users:      identity.NewService(st, cfg.AdminSubjects, cfg.Now),
 	}
 	s.audit = audit.NewService(st, s.users, cfg.Now)
+	s.queue = queue.New(st.Pool(), queue.Options{Now: cfg.Now, Logger: logger, Timeout: cfg.DBTimeout})
 	s.mcp = s.newMCPHandler()
 	s.router = s.newRouter()
 	return s, nil
@@ -165,6 +168,10 @@ func (s *Server) recordUserEvent(ctx context.Context, action audit.Action, userI
 		Details:      details,
 	})
 }
+
+// Queue is the job queue backed by the same database. Workers are started by
+// the caller, so the application decides which handlers a process runs.
+func (s *Server) Queue() *queue.Queue { return s.queue }
 
 // Close releases the database connections.
 func (s *Server) Close() { s.store.Close() }
