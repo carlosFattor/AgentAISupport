@@ -76,5 +76,5 @@ Instrumentation skills (OneAgent, mobile, GenAI setup), security skills, dashboa
 ## Decisions and inputs needed
 
 - Is the tenant Grail-based (third generation)?
-- Can a read-only platform token be created for a test tenant, and which scopes does the query API need? The Dynatrace MCP server documentation lists the scopes for the MCP gateway; the scopes for direct DQL still have to be confirmed.
+- Can a read-only platform token be created for a test tenant, and which scopes does the query API need? The Dynatrace MCP server documentation lists the scopes for the MCP gateway; the scopes for direct DQL still have to be confirmed (the spike is in [etapa-3-dynatrace-connector.md](./etapa-3-dynatrace-connector.md)).
 - How the Dynatrace credential is stored in the Integration entity (encrypted, entered by an ADMIN): the token and the environment URL.
