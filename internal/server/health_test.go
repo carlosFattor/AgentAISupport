@@ -111,11 +111,12 @@ type evidenceView struct {
 }
 
 type signalView struct {
-	Name     string         `json:"name"`
-	Status   string         `json:"status"`
-	Reason   string         `json:"reason"`
-	Data     map[string]any `json:"data"`
-	Evidence []evidenceView `json:"evidence"`
+	Name       string         `json:"name"`
+	Status     string         `json:"status"`
+	Reason     string         `json:"reason"`
+	Confidence string         `json:"confidence"`
+	Data       map[string]any `json:"data"`
+	Evidence   []evidenceView `json:"evidence"`
 }
 
 type healthView struct {
@@ -686,5 +687,64 @@ func TestAnUnavailableLogsSignalDoesNotFailTheCheck(t *testing.T) {
 	h := f.mustAsk()
 	if logs := h.signal(t, "error_logs"); logs.Status != "unavailable" || h.Status != "healthy" {
 		t.Errorf("status = %q, logs = %+v", h.Status, logs)
+	}
+}
+
+func TestSampledOrTruncatedSignalsHaveReducedConfidence(t *testing.T) {
+	f := healthSetup(t)
+	f.dt.answer(dtAnswer{
+		match:   whenQuery("dt.service.request.failure_count"),
+		records: []map[string]any{perService(svcCheckout, 9000, 0)},
+		grail:   map[string]any{"sampled": true},
+	})
+	h := f.mustAsk()
+	if got := h.signal(t, "failure_rate").Confidence; got != "reduced" {
+		t.Errorf("sampled signal confidence = %q, want reduced", got)
+	}
+	if got := h.signal(t, "problems").Confidence; got != "high" {
+		t.Errorf("complete signal confidence = %q, want high", got)
+	}
+}
+
+func TestHealthIsNeverHealthyWithoutTheProblemsSignal(t *testing.T) {
+	f := healthSetup(t)
+	f.traffic(perService(svcCheckout, 9000, 0))
+	f.dt.answer(dtAnswer{match: whenQuery("dt.davis.problems"), status: 503})
+
+	h := f.mustAsk()
+	if h.Status != "unknown" || h.DrivenBy != "problems" {
+		t.Errorf("with Davis problems unreadable: status = %q driven_by = %q, want unknown/problems", h.Status, h.DrivenBy)
+	}
+}
+
+func TestServicesWithTooLittleTrafficNeitherCrowdOutNorEscalate(t *testing.T) {
+	f := healthSetup(t)
+	f.traffic(perService(svcCheckout, 9000, 0), perService(svcPayments, 3, 3))
+
+	h := f.mustAsk()
+	if h.Status != "healthy" {
+		t.Errorf("3 failed requests out of 3 must not decide anything: %q (%+v)", h.Status, h.signal(t, "failure_rate"))
+	}
+	if raw, _ := json.Marshal(h.signal(t, "failure_rate").Data); strings.Contains(string(raw), "payments-api") {
+		t.Errorf("a service with too few requests is listed as a worst offender: %s", raw)
+	}
+}
+
+func TestTextFromTheTenantIsCleanedAndTheZoneStaysWithAdmins(t *testing.T) {
+	f := healthSetup(t)
+	f.traffic(perService(svcCheckout, 9000, 0))
+	p := problem("P-1", "SLOWDOWN", svcCheckout)
+	p["event.name"] = "Slow for maria@example.com using password=hunter2"
+	f.dt.answer(dtAnswer{match: whenQuery("dt.davis.problems"), records: []map[string]any{p}})
+
+	h := f.mustAsk()
+	raw, _ := json.Marshal(h)
+	for _, leaked := range []string{"maria@example.com", "hunter2"} {
+		if strings.Contains(string(raw), leaked) {
+			t.Errorf("%q reached the user: %s", leaked, raw)
+		}
+	}
+	if _, ok := h.signal(t, "scope").Data["management_zone"]; ok {
+		t.Error("the management zone is an ADMIN detail and has its own field no longer")
 	}
 }

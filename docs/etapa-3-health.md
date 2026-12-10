@@ -25,15 +25,17 @@ The answer has the overall `status`, the signal that drove it (`driven_by`) and 
 | `failed_spans` | Failed spans and their top exceptions | | 10 or more |
 | `error_logs` | ERROR, FATAL and SEVERE logs of the workloads that served the scope, grouped and masked | | 10 or more |
 
-- Rates and latency only count with at least 50 requests; a service cannot hide behind the scope average, so each service is judged on its own as well.
-- The overall status is the worst signal. It is `healthy` only when the failure rate was read with enough volume and nothing triggered a rule; with no volume, an empty scope or no readable signal it is `unknown`, never `healthy`.
+- Rates and latency only count with at least 50 requests; a service cannot hide behind the scope average, so every service with enough traffic is judged on its own as well, and the busiest offenders are listed. Services with fewer requests are neither judged nor listed.
+- The overall status is the worst signal. It is `healthy` only when both the failure rate (with enough volume) and the open problems were read and nothing triggered a rule; with no volume, an empty scope or either of those two unreadable it is `unknown`, never `healthy`. Other unreadable signals are reported as `unavailable` next to a status that is `healthy`.
+- Each signal has a `confidence`: `reduced` when its evidence is sampled or truncated, `high` otherwise.
 - A signal Dynatrace could not provide is `unavailable` with the connector's classification, and the others are still returned. If the scope itself cannot be read, or no signal could, the call fails with `misconfigured`, `unreachable` or `timeout`.
 - Latency is the request-weighted mean of the p95 of each interval, which is an approximation (said in the signal). Values are in milliseconds.
 - Thresholds are constants in one place (`internal/health/rules.go`), starting points to tune.
 
 ## Limits worth knowing
 
-- Open problems are matched through entity ids because a problem's own management zone is not reliably set.
+- Open problems are matched through the ids of the scope's services and process groups, because a problem's own management zone is not reliably set. A problem raised only on a workload (Kubernetes application) is not matched yet.
+- The Evidence queries show the management zone name to whoever asks; only the dedicated `management_zone` field is limited to ADMINs.
 - Logs do not carry the service id. They are tied to the scope through the workload instances seen in the scope's spans in the window. With no such instance the signal is `not_correlated` and no log is read.
 - Log lines and exception text are cut to 200 characters and common secrets (tokens, passwords, bearer headers, emails) are masked. It is a safety net, not a guarantee.
 - The check runs up to about ten queries in parallel under a 30 second limit, 20 seconds each.

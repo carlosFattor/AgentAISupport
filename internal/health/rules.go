@@ -1,7 +1,5 @@
 package health
 
-import "fmt"
-
 // Thresholds of the rules. They are starting points, kept in one place.
 const (
 	// minRequests is the volume below which a rate says nothing.
@@ -59,17 +57,27 @@ func decide(signals []Signal) (status Status, drivenBy, reason string) {
 		return Status(worst.Status), worst.Name, worst.Reason
 	}
 
+	// Healthy needs the two signals that say "the application is serving
+	// requests and nothing is known to be broken". Missing either is missing
+	// data, never health.
 	for _, s := range signals {
-		if s.Name == signalFailureRate && s.Status == SignalHealthy {
-			return StatusHealthy, "", "every signal that could be read is within its thresholds"
+		if (s.Name == signalFailureRate || s.Name == signalProblems || s.Name == signalScope) && s.Status != SignalHealthy {
+			return StatusUnknown, s.Name, s.Reason
 		}
 	}
-	for _, s := range signals {
-		if s.Name == signalFailureRate || s.Name == signalScope {
-			if s.Status != SignalHealthy {
-				return StatusUnknown, s.Name, s.Reason
-			}
+	for _, name := range []string{signalFailureRate, signalProblems} {
+		if !hasSignal(signals, name) {
+			return StatusUnknown, name, "the signal was not read"
 		}
 	}
-	return StatusUnknown, "", fmt.Sprintf("not enough data to tell: %d signals", len(signals))
+	return StatusHealthy, "", "every signal that could be read is within its thresholds"
+}
+
+func hasSignal(signals []Signal, name string) bool {
+	for _, s := range signals {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
 }

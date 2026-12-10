@@ -40,7 +40,7 @@ func TestSmokeAgainstTenant(t *testing.T) {
 		Credentials: connector.Credentials{URL: url, Token: token},
 	}}, map[catalog.Platform]connector.Connector{catalog.PlatformDynatrace: conn}, time.Now, nil)
 
-	res, err := svc.Check(context.Background(), "user", health.Request{ApplicationID: "app", Window: time.Hour})
+	res, err := svc.Check(t.Context(), "user", health.Request{ApplicationID: "app", Window: time.Hour})
 	if err != nil {
 		t.Fatalf("health check: %v", err)
 	}

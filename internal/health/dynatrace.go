@@ -25,11 +25,11 @@ const (
 )
 
 const (
-	maxServices   = 200
-	maxProblems   = 500
-	worstServices = 5
-	listedItems   = 20
-	queryTimeout  = 20 * time.Second
+	maxServices  = 200
+	maxProblems  = 500
+	topN         = 5
+	listedItems  = 20
+	queryTimeout = 20 * time.Second
 )
 
 // problemLookback is how far back open problems are searched: a problem that
@@ -127,14 +127,13 @@ func (d *dynatraceSignals) readScope(ctx context.Context, win connector.Window) 
 		if id == "" {
 			continue
 		}
-		d.services[id] = str(rec["entity.name"])
+		d.services[id] = clean(str(rec["entity.name"]))
 		d.serviceIDs = append(d.serviceIDs, id)
 		d.scopeIDs[id] = true
 		for _, pg := range strs(rec["pg"]) {
 			d.scopeIDs[pg] = true
 		}
 	}
-	sig.Data["management_zone"] = d.zone
 	sig.Data["services"] = len(d.serviceIDs)
 	if ev.Quality.Truncated {
 		sig.Reason = fmt.Sprintf("the scope has more than %d services; only the first are examined", maxServices)
@@ -170,11 +169,15 @@ func (d *dynatraceSignals) problems(ctx context.Context) Signal {
 		}
 		if rank(status) > rank(sig.Status) {
 			sig.Status = status
-			sig.Reason = fmt.Sprintf("open %s problem %s: %s", strings.ToLower(category), str(rec["display_id"]), str(rec["event.name"]))
+			sig.Reason = fmt.Sprintf("open %s problem %s: %s", strings.ToLower(clean(category)), clean(str(rec["display_id"])), clean(str(rec["event.name"])))
+		}
+		var affected []string
+		for _, name := range strs(rec["affected_entity_names"]) {
+			affected = append(affected, clean(name))
 		}
 		listed = append(listed, map[string]any{
-			"id": str(rec["display_id"]), "name": str(rec["event.name"]), "category": category,
-			"started_at": str(rec["event.start"]), "affected": strs(rec["affected_entity_names"]),
+			"id": clean(str(rec["display_id"])), "name": clean(str(rec["event.name"])), "category": clean(category),
+			"started_at": clean(str(rec["event.start"])), "affected": affected,
 		})
 	}
 	sig.Data["open"] = len(listed)
@@ -233,18 +236,27 @@ func (d *dynatraceSignals) failureRate(ctx context.Context, win connector.Window
 	if !enough {
 		reason = fmt.Sprintf("only %.0f requests in the window: not enough to judge", total)
 	}
-	var worst []map[string]any
-	sort.Slice(rows, func(i, j int) bool { return pct(rows[i].failed, rows[i].total) > pct(rows[j].failed, rows[j].total) })
+	// Only services with enough traffic are ranked: a handful of requests says
+	// nothing, and must not crowd out a busy service. Every one of them is
+	// judged, so none hides behind the average of the scope.
+	var judged []row
 	for _, r := range rows {
-		if r.failed == 0 || len(worst) == worstServices {
-			continue
+		if r.failed > 0 && r.total >= minRequests {
+			judged = append(judged, r)
 		}
-		worst = append(worst, map[string]any{"service_id": r.id, "service": d.services[r.id],
-			"requests": r.total, "failed": r.failed, "failure_rate": round(pct(r.failed, r.total)/100, 6)})
-		// A service must not hide behind the average of the scope.
-		if s, ok := failureRateStatus(r.total, r.failed); ok && rank(s) > rank(status) {
+	}
+	sort.Slice(judged, func(i, j int) bool {
+		return pct(judged[i].failed, judged[i].total) > pct(judged[j].failed, judged[j].total)
+	})
+	var worst []map[string]any
+	for _, r := range judged {
+		if s, _ := failureRateStatus(r.total, r.failed); rank(s) > rank(status) {
 			status = s
 			reason = fmt.Sprintf("%.2f%% of %.0f requests to %s failed", pct(r.failed, r.total), r.total, d.services[r.id])
+		}
+		if len(worst) < topN {
+			worst = append(worst, map[string]any{"service_id": r.id, "service": d.services[r.id],
+				"requests": r.total, "failed": r.failed, "failure_rate": round(pct(r.failed, r.total)/100, 6)})
 		}
 	}
 	sig.Status, sig.Reason = status, reason
@@ -290,7 +302,7 @@ func evidenceOf(ev connector.Evidence, signal string) Evidence {
 		ScannedBytes: ev.Quality.ScannedBytes, CollectedAt: ev.CollectedAt,
 	}
 	for _, n := range ev.Quality.Notifications {
-		out.Notifications = append(out.Notifications, n.Message)
+		out.Notifications = append(out.Notifications, clean(n.Message))
 	}
 	return out
 }
@@ -362,13 +374,13 @@ type p95Stat struct {
 func weighted(counts, p95s any) p95Stat {
 	cs, ps := aligned(counts, p95s)
 	var stat p95Stat
-	var weighted float64
+	var weightedSum float64
 	for i := range cs {
 		stat.requests += cs[i]
-		weighted += cs[i] * ps[i]
+		weightedSum += cs[i] * ps[i]
 	}
 	if stat.requests > 0 {
-		stat.micros = weighted / stat.requests
+		stat.micros = weightedSum / stat.requests
 	}
 	return stat
 }
@@ -428,13 +440,13 @@ func (d *dynatraceSignals) latency(ctx context.Context, win, baseline connector.
 	cur, base := perService(evs[0]), perService(evs[1])
 	total := func(m map[string]p95Stat) p95Stat {
 		var all p95Stat
-		var sum float64
+		var weightedSum float64
 		for _, s := range m {
 			all.requests += s.requests
-			sum += s.requests * s.micros
+			weightedSum += s.requests * s.micros
 		}
 		if all.requests > 0 {
-			all.micros = sum / all.requests
+			all.micros = weightedSum / all.requests
 		}
 		return all
 	}
@@ -464,8 +476,8 @@ func (d *dynatraceSignals) latency(ctx context.Context, win, baseline connector.
 			"p95_ms": round(cs.micros/1000, 1), "baseline_p95_ms": round(bs.micros/1000, 1), "ratio": round(cs.micros/bs.micros, 2)})
 	}
 	sort.Slice(regressed, func(i, j int) bool { return regressed[i]["ratio"].(float64) > regressed[j]["ratio"].(float64) })
-	if len(regressed) > worstServices {
-		regressed = regressed[:worstServices]
+	if len(regressed) > topN {
+		regressed = regressed[:topN]
 	}
 	if len(regressed) > 0 {
 		sig.Data["regressed_services"] = regressed
@@ -519,7 +531,7 @@ func (d *dynatraceSignals) failedSpans(ctx context.Context, win connector.Window
 	sort.Slice(rows, func(i, j int) bool { return rows[i].failed > rows[j].failed })
 	var byService []map[string]any
 	for _, r := range rows {
-		if r.failed > 0 && len(byService) < worstServices {
+		if r.failed > 0 && len(byService) < topN {
 			byService = append(byService, map[string]any{"service_id": r.id, "service": d.services[r.id], "failed": r.failed})
 		}
 	}
@@ -555,19 +567,24 @@ func (d *dynatraceSignals) errorLogs(ctx context.Context, win connector.Window) 
 	if err != nil {
 		return unavailable(signalErrorLogs, err)
 	}
+	// Only well-formed ids are used: a value from the tenant is never pasted
+	// into a query as it is.
 	var instances []string
 	for _, rec := range pods.Data {
-		if id := str(rec["dt.entity.cloud_application_instance"]); id != "" {
+		if id := str(rec["dt.entity.cloud_application_instance"]); dql.IsEntityID(id) {
 			instances = append(instances, id)
 		}
 	}
-	instanceIDs, err := dql.EntityIDs(instances)
-	if err != nil || len(instances) == 0 {
+	if len(instances) == 0 {
 		return Signal{Name: signalErrorLogs, Status: SignalNotCorrelated,
 			Reason: "no workload instance could be tied to the scope's services in the window, so logs are not read",
 			Data:   map[string]any{}, Evidence: []Evidence{evidenceOf(pods, signalErrorLogs)}}
 	}
 
+	instanceIDs, err := dql.EntityIDs(instances)
+	if err != nil {
+		return unavailable(signalErrorLogs, &connector.Error{Kind: connector.KindInvalidRequest, Message: err.Error()})
+	}
 	base := "fetch logs | filter in(dt.entity.cloud_application_instance, " + instanceIDs + ") and in(loglevel, \"ERROR\", \"FATAL\", \"SEVERE\")"
 	var cev, sev connector.Evidence
 	var cerr, serr error
@@ -635,7 +652,7 @@ func topMessages(rows []map[string]any) []map[string]any {
 	sort.SliceStable(order, func(i, j int) bool { return groups[order[i]].count > groups[order[j]].count })
 	var top []map[string]any
 	for _, k := range order {
-		if len(top) == worstServices {
+		if len(top) == topN {
 			break
 		}
 		top = append(top, map[string]any{"message": groups[k].example, "count_in_sample": groups[k].count})

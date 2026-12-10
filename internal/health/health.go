@@ -75,6 +75,9 @@ type Signal struct {
 	Status SignalStatus `json:"status"`
 	// Reason says which rule decided the status, or why there is none.
 	Reason string `json:"reason"`
+	// Confidence is "reduced" when the evidence is sampled or truncated, so the
+	// verdict may be missing data; otherwise "high".
+	Confidence string `json:"confidence"`
 	// Failure is the connector's classification when the signal is unavailable.
 	Failure  connector.Kind `json:"failure,omitempty"`
 	Data     map[string]any `json:"data"`
@@ -133,6 +136,23 @@ func NewService(c Catalog, connectors map[catalog.Platform]connector.Connector, 
 // unavailable and the rest are still returned; when the scope itself cannot be
 // read the connector's classified error is returned.
 func (s *Service) Check(ctx context.Context, userID string, req Request) (Result, error) {
+	started := s.now()
+	res, err := s.check(ctx, userID, req)
+	attrs := []any{"application_id", req.ApplicationID, "environment_id", res.EnvironmentID, "duration", s.now().Sub(started)}
+	switch {
+	case err == nil:
+		s.log.Info("application health", append(attrs, "status", string(res.Status),
+			"signals_available", len(res.Signals)-countStatus(res.Signals, SignalUnavailable),
+			"signals_unavailable", countStatus(res.Signals, SignalUnavailable))...)
+	case connector.KindOf(err) != "":
+		s.log.Warn("application health failed", append(attrs, "outcome", string(connector.KindOf(err)))...)
+	default:
+		s.log.Info("application health refused", append(attrs, "reason", err.Error())...)
+	}
+	return res, err
+}
+
+func (s *Service) check(ctx context.Context, userID string, req Request) (Result, error) {
 	window := req.Window
 	if window == 0 {
 		window = DefaultWindow
@@ -175,13 +195,21 @@ func (s *Service) Check(ctx context.Context, userID string, req Request) (Result
 	if err != nil {
 		return Result{}, err
 	}
+	for i := range signals {
+		signals[i].Confidence = confidenceOf(signals[i])
+	}
 	result.Signals = signals
 	result.Status, result.DrivenBy, result.Reason = decide(signals)
-
-	s.log.Info("application health", "application_id", req.ApplicationID, "environment_id", env.ID,
-		"status", string(result.Status), "signals_unavailable", countStatus(signals, SignalUnavailable),
-		"duration", s.now().Sub(started))
 	return result, nil
+}
+
+func confidenceOf(s Signal) string {
+	for _, ev := range s.Evidence {
+		if ev.Sampled || ev.Truncated {
+			return "reduced"
+		}
+	}
+	return "high"
 }
 
 func countStatus(signals []Signal, status SignalStatus) int {

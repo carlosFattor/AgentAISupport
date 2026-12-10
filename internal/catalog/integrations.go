@@ -266,10 +266,14 @@ func (s *Service) TestIntegration(ctx context.Context, actorID, id string) (Inte
 // scopeNote tells an ADMIN how many services the integration's scope matches.
 // It is information, not an outcome: failing to count never fails the test.
 func (s *Service) scopeNote(ctx context.Context, conn connector.Connector, creds connector.Credentials, stored StoredIntegration) string {
+	build, ok := scopeCountQuery[stored.Platform]
+	if !ok {
+		return ""
+	}
 	now := s.now()
 	ev, err := conn.Query(ctx, creds, connector.Request{
 		Signal: "scope",
-		Query:  scopeCountQuery[stored.Platform](stored.ManagementZone),
+		Query:  build(stored.ManagementZone),
 		Window: connector.Window{Start: now.Add(-time.Minute), End: now},
 		Limits: connector.Limits{MaxRecords: 1, Timeout: checkTimeout},
 	})
