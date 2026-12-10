@@ -2,13 +2,16 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/carlosFattor/AgentAISupport/internal/connector"
+	"github.com/carlosFattor/AgentAISupport/internal/dql"
 	"github.com/carlosFattor/AgentAISupport/internal/identity"
 	"github.com/carlosFattor/AgentAISupport/internal/secrets"
 )
@@ -49,6 +52,9 @@ type Integration struct {
 	Status         Status
 	StatusMessage  string
 	LastVerifiedAt *time.Time
+	// ManagementZone scopes the integration to the services of a Dynatrace
+	// management zone; empty means unscoped.
+	ManagementZone string
 }
 
 // StoredIntegration is an Integration with its sealed credential.
@@ -87,6 +93,8 @@ type IntegrationRepository interface {
 	SetIntegration(ctx context.Context, in NewIntegration, by identity.Change) (Integration, error)
 	// RemoveIntegration returns NotFound when it does not exist or was removed.
 	RemoveIntegration(ctx context.Context, id string, by identity.Change) error
+	// SetIntegrationScope changes only the scope: credentials and status stay.
+	SetIntegrationScope(ctx context.Context, id, managementZone string, by identity.Change) (Integration, error)
 	GetIntegration(ctx context.Context, id string) (StoredIntegration, error)
 	FindIntegration(ctx context.Context, applicationID, environmentID string, platform Platform) (StoredIntegration, error)
 	// RecordCheck stores a test outcome unless the credentials were replaced
@@ -117,6 +125,13 @@ var ErrIntegrationUnavailable = errors.New("integration unavailable")
 // healthQuery is a read that needs no data, to check the credentials without
 // depending on which signals the tenant holds.
 var healthQuery = map[Platform]string{PlatformDynatrace: "data record(ok = true)"}
+
+// scopeCountQuery counts the services a scope matches.
+var scopeCountQuery = map[Platform]func(zone string) string{
+	PlatformDynatrace: func(zone string) string {
+		return "fetch dt.entity.service | filter in(" + dql.String(zone) + ", managementZones) | summarize n = count()"
+	},
+}
 
 const checkTimeout = 30 * time.Second
 
@@ -170,6 +185,25 @@ func (s *Service) SetIntegration(ctx context.Context, actorID string, in SetInte
 	}, s.change(actorID))
 }
 
+// maxZoneLen bounds a management zone name.
+const maxZoneLen = 200
+
+// SetIntegrationScope scopes an integration to a management zone, or clears
+// the scope with an empty name. Credentials and status are untouched.
+func (s *Service) SetIntegrationScope(ctx context.Context, actorID, id, managementZone string) (Integration, error) {
+	if err := s.auth.RequireAdmin(ctx, actorID); err != nil {
+		return Integration{}, err
+	}
+	zone := strings.TrimSpace(managementZone)
+	if len([]rune(zone)) > maxZoneLen {
+		return Integration{}, Invalid(fmt.Sprintf("management zone must have at most %d characters", maxZoneLen))
+	}
+	if strings.ContainsAny(zone, "\\\"{}$") || strings.IndexFunc(zone, unicode.IsControl) >= 0 {
+		return Integration{}, Invalid("management zone must not contain control characters, quotes, backslashes, braces or $")
+	}
+	return s.repo.SetIntegrationScope(ctx, id, zone, s.change(actorID))
+}
+
 // RemoveIntegration removes an integration. Past audit entries stay.
 func (s *Service) RemoveIntegration(ctx context.Context, actorID, id string) error {
 	if err := s.auth.RequireAdmin(ctx, actorID); err != nil {
@@ -214,6 +248,9 @@ func (s *Service) TestIntegration(ctx context.Context, actorID, id string) (Inte
 		if check.Status == "" {
 			return Integration{}, Invalid(check.Message)
 		}
+		if check.Status == StatusActive && stored.ManagementZone != "" {
+			check.Message = s.scopeNote(ctx, conn, creds, stored)
+		}
 	}
 
 	updated, applied, err := s.repo.RecordCheck(ctx, id, stored.CredentialsVersion, check, s.change(actorID))
@@ -224,6 +261,47 @@ func (s *Service) TestIntegration(ctx context.Context, actorID, id string) (Inte
 		return Integration{}, Conflict("the credentials were replaced while the test was running: test again")
 	}
 	return updated, nil
+}
+
+// scopeNote tells an ADMIN how many services the integration's scope matches.
+// It is information, not an outcome: failing to count never fails the test.
+func (s *Service) scopeNote(ctx context.Context, conn connector.Connector, creds connector.Credentials, stored StoredIntegration) string {
+	now := s.now()
+	ev, err := conn.Query(ctx, creds, connector.Request{
+		Signal: "scope",
+		Query:  scopeCountQuery[stored.Platform](stored.ManagementZone),
+		Window: connector.Window{Start: now.Add(-time.Minute), End: now},
+		Limits: connector.Limits{MaxRecords: 1, Timeout: checkTimeout},
+	})
+	if err != nil || len(ev.Data) == 0 {
+		return "the scope could not be checked"
+	}
+	n, ok := toInt(ev.Data[0]["n"])
+	switch {
+	case !ok:
+		return "the scope could not be checked"
+	case n == 0:
+		return "warning: the management zone matches no services"
+	case n == 1:
+		return "the scope matches 1 service"
+	default:
+		return fmt.Sprintf("the scope matches %d services", n)
+	}
+}
+
+func toInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return int(i), err == nil
+	}
+	return 0, false
 }
 
 // outcome maps a connector result to an integration status. A request the
@@ -255,6 +333,8 @@ type Resolved struct {
 	IntegrationID string
 	Platform      Platform
 	Credentials   connector.Credentials
+	// ManagementZone is the integration's scope; empty when unscoped.
+	ManagementZone string
 }
 
 // ResolveCredentials returns the decrypted credentials of an environment's
@@ -262,18 +342,8 @@ type Resolved struct {
 // ADMIN or assigned to the application, and the integration must be active.
 // It is the only path that returns a decrypted token.
 func (s *Service) ResolveCredentials(ctx context.Context, userID, applicationID, environmentID string, platform Platform) (Resolved, error) {
-	u, err := s.auth.Authenticate(ctx, userID)
-	if err != nil {
+	if err := s.requireAccess(ctx, userID, applicationID); err != nil {
 		return Resolved{}, err
-	}
-	if u.Role != identity.RoleAdmin {
-		assigned, err := s.repo.IsAssigned(ctx, applicationID, userID)
-		if err != nil {
-			return Resolved{}, err
-		}
-		if !assigned {
-			return Resolved{}, NotFound("application")
-		}
 	}
 	stored, err := s.repo.FindIntegration(ctx, applicationID, environmentID, platform)
 	if err != nil {
@@ -287,7 +357,56 @@ func (s *Service) ResolveCredentials(ctx context.Context, userID, applicationID,
 		s.log.Error("integration credentials cannot be decrypted: was the encryption key changed?", "integration_id", stored.ID)
 		return Resolved{}, fmt.Errorf("%w: %w", ErrIntegrationUnavailable, err)
 	}
-	return Resolved{IntegrationID: stored.ID, Platform: platform, Credentials: creds}, nil
+	return Resolved{IntegrationID: stored.ID, Platform: platform, Credentials: creds, ManagementZone: stored.ManagementZone}, nil
+}
+
+// requireAccess lets an active ADMIN, or a user assigned to the application,
+// through. Anyone else learns nothing about the application: NotFound.
+func (s *Service) requireAccess(ctx context.Context, userID, applicationID string) error {
+	u, err := s.auth.Authenticate(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if u.Role == identity.RoleAdmin {
+		return nil
+	}
+	assigned, err := s.repo.IsAssigned(ctx, applicationID, userID)
+	if err != nil {
+		return err
+	}
+	if !assigned {
+		return NotFound("application")
+	}
+	return nil
+}
+
+// ResolveEnvironment finds the environment a user asks about, on an
+// application they may reach. The environment may be left out when the
+// application has exactly one.
+func (s *Service) ResolveEnvironment(ctx context.Context, userID, applicationID, environmentID string) (Environment, error) {
+	if err := s.requireAccess(ctx, userID, applicationID); err != nil {
+		return Environment{}, err
+	}
+	app, err := s.repo.GetApplication(ctx, applicationID)
+	if err != nil {
+		return Environment{}, err
+	}
+	if environmentID == "" {
+		switch len(app.Environments) {
+		case 0:
+			return Environment{}, NotFound("environment")
+		case 1:
+			return app.Environments[0], nil
+		default:
+			return Environment{}, Invalid(fmt.Sprintf("the application has %d environments: environment_id is required", len(app.Environments)))
+		}
+	}
+	for _, e := range app.Environments {
+		if e.ID == environmentID {
+			return e, nil
+		}
+	}
+	return Environment{}, NotFound("environment")
 }
 
 func (s *Service) open(stored StoredIntegration) (connector.Credentials, error) {

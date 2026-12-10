@@ -46,8 +46,8 @@ func (c Credentials) LogValue() slog.Value {
 
 // Window is the time interval a query covers.
 type Window struct {
-	Start time.Time
-	End   time.Time
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
 }
 
 // Validate rejects empty or inverted windows, windows longer than MaxLookback

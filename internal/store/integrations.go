@@ -13,13 +13,13 @@ import (
 )
 
 const integrationColumns = `id::text, application_id::text, environment_id::text, platform, url, status,
-	status_message, last_verified_at, sealed_token, nonce, key_version, credentials_version`
+	status_message, last_verified_at, sealed_token, nonce, key_version, credentials_version, management_zone`
 
 func scanStoredIntegration(row pgx.Row) (catalog.StoredIntegration, error) {
 	var in catalog.StoredIntegration
 	var platform, status string
 	err := row.Scan(&in.ID, &in.ApplicationID, &in.EnvironmentID, &platform, &in.URL, &status,
-		&in.StatusMessage, &in.LastVerifiedAt, &in.SealedToken, &in.Nonce, &in.KeyVersion, &in.CredentialsVersion)
+		&in.StatusMessage, &in.LastVerifiedAt, &in.SealedToken, &in.Nonce, &in.KeyVersion, &in.CredentialsVersion, &in.ManagementZone)
 	in.Platform, in.Status = catalog.Platform(platform), catalog.Status(status)
 	return in, err
 }
@@ -85,13 +85,55 @@ func (s *Store) SetIntegration(ctx context.Context, in catalog.NewIntegration, b
 	}); err != nil {
 		return catalog.Integration{}, err
 	}
+	var zone string
+	if err := tx.QueryRow(ctx, `SELECT management_zone FROM integrations WHERE id = $1`, id).Scan(&zone); err != nil {
+		return catalog.Integration{}, fmt.Errorf("reading integration scope: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return catalog.Integration{}, fmt.Errorf("committing integration change: %w", err)
 	}
 	return catalog.Integration{
 		ID: id, ApplicationID: in.ApplicationID, EnvironmentID: in.EnvironmentID, Platform: in.Platform,
-		URL: in.URL, Status: catalog.StatusUnverified,
+		URL: in.URL, Status: catalog.StatusUnverified, ManagementZone: zone,
 	}, nil
+}
+
+func (s *Store) SetIntegrationScope(ctx context.Context, id, managementZone string, by identity.Change) (catalog.Integration, error) {
+	if !validID(id) {
+		return catalog.Integration{}, catalog.NotFound("integration")
+	}
+	ctx, cancel := s.op(ctx)
+	defer cancel()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return catalog.Integration{}, fmt.Errorf("beginning scope change: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var previous string
+	err = tx.QueryRow(ctx, `SELECT management_zone FROM integrations WHERE id = $1 AND removed_at IS NULL FOR UPDATE`, id).Scan(&previous)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return catalog.Integration{}, catalog.NotFound("integration")
+	}
+	if err != nil {
+		return catalog.Integration{}, fmt.Errorf("reading integration: %w", err)
+	}
+	in, err := scanStoredIntegration(tx.QueryRow(ctx, `UPDATE integrations SET management_zone = $2, updated_at = $3
+		WHERE id = $1 RETURNING `+integrationColumns, id, managementZone, by.At))
+	if err != nil {
+		return catalog.Integration{}, fmt.Errorf("setting scope: %w", err)
+	}
+	if err := insertAudit(ctx, tx, audit.Entry{
+		OccurredAt: by.At, ActorUserID: by.ActorID, Action: audit.ActionSetIntegrationScope,
+		ResourceType: audit.ResourceIntegration, ResourceID: id,
+		Details: map[string]any{"application_id": in.ApplicationID, "from": previous, "management_zone": managementZone},
+	}); err != nil {
+		return catalog.Integration{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return catalog.Integration{}, fmt.Errorf("committing scope change: %w", err)
+	}
+	return in.Integration, nil
 }
 
 func (s *Store) RemoveIntegration(ctx context.Context, id string, by identity.Change) error {

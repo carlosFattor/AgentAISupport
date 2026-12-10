@@ -328,6 +328,7 @@ type integrationView struct {
 	Status         string `json:"status"`
 	StatusMessage  string `json:"status_message"`
 	LastVerifiedAt string `json:"last_verified_at"`
+	ManagementZone string `json:"management_zone"`
 }
 
 func rawJSON(t *testing.T, res *mcp.CallToolResult) string {

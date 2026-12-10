@@ -59,6 +59,8 @@ type Repository interface {
 	RenameEnvironment(ctx context.Context, id, name string, by identity.Change) (Environment, error)
 	// ListApplications returns every application, oldest first, with assignees.
 	ListApplications(ctx context.Context) ([]Application, error)
+	// GetApplication returns NotFound when the application does not exist.
+	GetApplication(ctx context.Context, id string) (Application, error)
 	// ListApplicationsFor returns the applications assigned to the user.
 	ListApplicationsFor(ctx context.Context, userID string) ([]Application, error)
 	// Assign and Unassign are idempotent and record an audit entry only when

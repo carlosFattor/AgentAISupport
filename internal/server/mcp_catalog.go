@@ -14,7 +14,7 @@ import (
 var catalogAdminTools = []string{
 	"create_application", "update_application", "list_applications",
 	"add_environment", "update_environment", "assign_application", "unassign_application",
-	"set_integration", "remove_integration", "test_integration",
+	"set_integration", "remove_integration", "test_integration", "set_integration_scope",
 }
 
 // integrationOutput never carries the token. The fields tagged omitempty are
@@ -26,6 +26,7 @@ type integrationOutput struct {
 	Status         string `json:"status"`
 	StatusMessage  string `json:"status_message,omitempty"`
 	LastVerifiedAt string `json:"last_verified_at,omitempty"`
+	ManagementZone string `json:"management_zone,omitempty"`
 }
 
 type environmentOutput struct {
@@ -40,6 +41,11 @@ type setIntegrationInput struct {
 	Platform      string `json:"platform" jsonschema:"the platform; only dynatrace for now"`
 	URL           string `json:"url" jsonschema:"the Grail environment URL, for example https://abc12345.apps.dynatrace.com"`
 	Token         string `json:"token" jsonschema:"a read-only platform token; it is stored encrypted and never shown again"`
+}
+
+type setScopeInput struct {
+	IntegrationID  string `json:"integration_id" jsonschema:"the integration"`
+	ManagementZone string `json:"management_zone" jsonschema:"the Dynatrace management zone whose services make up this environment; empty clears the scope"`
 }
 
 type integrationIDInput struct {
@@ -113,7 +119,7 @@ func toIntegrationOutput(i catalog.Integration, admin bool) integrationOutput {
 	if !admin {
 		return out
 	}
-	out.IntegrationID, out.URL, out.StatusMessage = i.ID, i.URL, i.StatusMessage
+	out.IntegrationID, out.URL, out.StatusMessage, out.ManagementZone = i.ID, i.URL, i.StatusMessage, i.ManagementZone
 	if i.LastVerifiedAt != nil {
 		out.LastVerifiedAt = i.LastVerifiedAt.UTC().Format(time.RFC3339)
 	}
@@ -233,6 +239,22 @@ func (s *Server) registerCatalogTools(srv *mcp.Server) {
 			ApplicationID: in.ApplicationID, EnvironmentID: in.EnvironmentID,
 			Platform: in.Platform, URL: in.URL, Token: in.Token,
 		})
+		if err != nil {
+			return nil, integrationOutput{}, s.toolFailure(err)
+		}
+		return nil, toIntegrationOutput(i, true), nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "set_integration_scope",
+		Description: "ADMIN only. Scopes an integration to a Dynatrace management zone, or clears the scope with an empty name. " +
+			"Credentials and status are not changed.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setScopeInput) (*mcp.CallToolResult, integrationOutput, error) {
+		actor, err := s.actor(ctx)
+		if err != nil {
+			return nil, integrationOutput{}, s.toolFailure(err)
+		}
+		i, err := s.catalog.SetIntegrationScope(ctx, actor.ID, in.IntegrationID, in.ManagementZone)
 		if err != nil {
 			return nil, integrationOutput{}, s.toolFailure(err)
 		}

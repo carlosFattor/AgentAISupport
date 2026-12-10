@@ -22,6 +22,7 @@ import (
 	"github.com/carlosFattor/AgentAISupport/internal/catalog"
 	"github.com/carlosFattor/AgentAISupport/internal/connector"
 	"github.com/carlosFattor/AgentAISupport/internal/connector/dynatrace"
+	"github.com/carlosFattor/AgentAISupport/internal/health"
 	"github.com/carlosFattor/AgentAISupport/internal/identity"
 	"github.com/carlosFattor/AgentAISupport/internal/queue"
 	"github.com/carlosFattor/AgentAISupport/internal/secrets"
@@ -100,6 +101,7 @@ type Server struct {
 	users   *identity.Service
 	audit   *audit.Service
 	catalog *catalog.Service
+	health  *health.Service
 	queue   *queue.Queue
 	mcp     http.Handler
 
@@ -166,6 +168,8 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		Logger:     logger,
 		Connectors: map[catalog.Platform]connector.Connector{catalog.PlatformDynatrace: cfg.Dynatrace},
 	})
+	s.health = health.NewService(s.catalog,
+		map[catalog.Platform]connector.Connector{catalog.PlatformDynatrace: cfg.Dynatrace}, cfg.Now, logger)
 	s.queue = queue.New(st.Pool(), queue.Options{Now: cfg.Now, Logger: logger, Timeout: cfg.DBTimeout})
 	s.mcp = s.newMCPHandler()
 	s.router = s.newRouter()

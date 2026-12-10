@@ -13,6 +13,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/carlosFattor/AgentAISupport/internal/audit"
+	"github.com/carlosFattor/AgentAISupport/internal/catalog"
+	"github.com/carlosFattor/AgentAISupport/internal/connector"
 	"github.com/carlosFattor/AgentAISupport/internal/identity"
 )
 
@@ -119,6 +121,7 @@ func (e *toolError) Error() string {
 }
 
 func (s *Server) toolFailure(err error) error {
+	var connectorErr *connector.Error
 	code := "internal"
 	message := "the server could not complete the request"
 	switch {
@@ -132,6 +135,10 @@ func (s *Server) toolFailure(err error) error {
 		code, message = "conflict", err.Error()
 	case errors.Is(err, identity.ErrInactive):
 		code, message = "access_denied", err.Error()
+	case errors.Is(err, catalog.ErrIntegrationUnavailable):
+		code, message = "integration_unavailable", "the environment's integration is not usable: ask an ADMIN to test it"
+	case errors.As(err, &connectorErr):
+		code, message = string(connectorErr.Kind), connectorErr.Message
 	default:
 		s.log.Error("tool failed", "error", err)
 	}
@@ -250,6 +257,7 @@ func (s *Server) newMCPHandler() http.Handler {
 	})
 
 	s.registerCatalogTools(srv)
+	s.registerHealthTools(srv)
 
 	srv.AddReceivingMiddleware(hideAdminToolsFromUsers)
 

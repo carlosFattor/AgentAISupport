@@ -42,6 +42,7 @@ const (
 	ActionCreateIntegration   Action = "create_integration"
 	ActionReplaceIntegration  Action = "replace_integration"
 	ActionRemoveIntegration   Action = "remove_integration"
+	ActionSetIntegrationScope Action = "set_integration_scope"
 	ActionTestIntegration     Action = "test_integration"
 )
 

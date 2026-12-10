@@ -102,8 +102,8 @@ func TestUserSignsInWithGoogleAndCallsWhoami(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if err != nil || !slices.Equal(names, []string{"list_my_applications", "whoami"}) {
-		t.Fatalf("tools = %v, err = %v; want whoami and list_my_applications", names, err)
+	if err != nil || !slices.Equal(names, []string{"get_application_health", "list_my_applications", "whoami"}) {
+		t.Fatalf("tools = %v, err = %v; want whoami, list_my_applications and get_application_health", names, err)
 	}
 
 	got := e.whoami(tk.Access)

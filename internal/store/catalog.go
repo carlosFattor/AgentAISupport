@@ -228,6 +228,22 @@ func (s *Store) ListApplications(ctx context.Context) ([]catalog.Application, er
 	return apps, nil
 }
 
+func (s *Store) GetApplication(ctx context.Context, id string) (catalog.Application, error) {
+	if !validID(id) {
+		return catalog.Application{}, catalog.NotFound("application")
+	}
+	ctx, cancel := s.op(ctx)
+	defer cancel()
+	apps, err := s.applications(ctx, `WHERE a.id = $1`, id)
+	if err != nil {
+		return catalog.Application{}, err
+	}
+	if len(apps) == 0 {
+		return catalog.Application{}, catalog.NotFound("application")
+	}
+	return apps[0], nil
+}
+
 func (s *Store) ListApplicationsFor(ctx context.Context, userID string) ([]catalog.Application, error) {
 	if !validID(userID) {
 		return []catalog.Application{}, nil
@@ -301,7 +317,7 @@ func (s *Store) changeAssignment(ctx context.Context, applicationID, userID stri
 func (s *Store) applications(ctx context.Context, where string, args ...any) ([]catalog.Application, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT a.id::text, a.name, e.id::text, e.name,
-		       i.id::text, i.platform, i.url, i.status, i.status_message, i.last_verified_at
+		       i.id::text, i.platform, i.url, i.status, i.status_message, i.last_verified_at, i.management_zone
 		FROM applications a
 		LEFT JOIN environments e ON e.application_id = a.id
 		LEFT JOIN integrations i ON i.environment_id = e.id AND i.removed_at IS NULL
@@ -315,9 +331,9 @@ func (s *Store) applications(ctx context.Context, where string, args ...any) ([]
 	apps := []catalog.Application{}
 	for rows.Next() {
 		var appID, appName string
-		var envID, envName, intID, platform, url, status, message *string
+		var envID, envName, intID, platform, url, status, message, zone *string
 		var verified *time.Time
-		if err := rows.Scan(&appID, &appName, &envID, &envName, &intID, &platform, &url, &status, &message, &verified); err != nil {
+		if err := rows.Scan(&appID, &appName, &envID, &envName, &intID, &platform, &url, &status, &message, &verified, &zone); err != nil {
 			return nil, fmt.Errorf("reading application: %w", err)
 		}
 		if len(apps) == 0 || apps[len(apps)-1].ID != appID {
@@ -337,6 +353,7 @@ func (s *Store) applications(ctx context.Context, where string, args ...any) ([]
 			env.Integrations = append(env.Integrations, catalog.Integration{
 				ID: *intID, ApplicationID: appID, EnvironmentID: *envID, Platform: catalog.Platform(*platform),
 				URL: *url, Status: catalog.Status(*status), StatusMessage: *message, LastVerifiedAt: verified,
+				ManagementZone: *zone,
 			})
 		}
 	}
