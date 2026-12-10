@@ -184,6 +184,10 @@ The final deliverable of an investigation. Reports are immutable once created.
 
 ## Integrations & Connectors
 
+### Application health
+
+The current state of an application environment, read from its Integration's platform at request time: healthy, degraded, unhealthy, or unknown when there is not enough data. It is computed by fixed rules over signals (open problems, request failure rate, response time against the preceding window, failed spans, error logs), each backed by Evidence; there is no LLM. It is not an Investigation and produces no Findings or Hypotheses.
+
 ### Integration
 
 A configured connection to an external observability platform (Dynatrace or Grafana). Each integration belongs to an application and stores credentials and configuration.
@@ -195,6 +199,7 @@ A configured connection to an external observability platform (Dynatrace or Graf
 - **Credentials**: Encrypted API tokens or service account tokens
 - **Status**: unverified (new or replaced credentials, not tested yet), active, misconfigured, unreachable
 - **Last verified**: Timestamp of last successful health check
+- **Scope**: For Dynatrace, the management zone whose services make up the application environment; empty means unscoped. Changing it does not touch credentials or status
 
 **Characteristics:**
 - Credentials belong to one application and one integration; only an ADMIN can set or replace them

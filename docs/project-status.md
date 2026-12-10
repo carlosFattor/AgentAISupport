@@ -123,6 +123,7 @@ stateDiagram-v2
 | Job queue and worker | `internal/queue` | [Etapa 2 job queue](./etapa-2-job-queue.md) |
 | Applications, environments, assignments, integrations | `internal/catalog`, `internal/secrets` | [Etapa 3 catalog](./etapa-3-catalog.md) |
 | Dynatrace connector | `internal/connector` | [Etapa 3 Dynatrace connector](./etapa-3-dynatrace-connector.md) |
+| Application health | `internal/health`, `internal/dql` | [Etapa 3 health](./etapa-3-health.md) |
 | PostgreSQL access and migrations | `internal/store` | database diagram in the identity doc |
 | Test helpers | `internal/testkit` | |
 | POC report | | [POC Etapa 1](./poc-etapa-1.md) |

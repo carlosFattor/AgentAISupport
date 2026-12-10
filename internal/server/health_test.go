@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 const zoneName = "126-Checkout Prd"
@@ -82,13 +83,13 @@ func TestTestingAScopedIntegrationReportsHowManyServicesTheScopeMatches(t *testi
 	e, dt, admin, _, in := integrationSetup(t)
 	e.setScope(admin, in.IntegrationID, zoneName)
 
-	dt.answer(dtAnswer{match: whenQuery("dt.entity.service", "summarize"), records: []map[string]any{{"n": 19}}})
+	dt.answer(dtAnswer{match: whenQuery("fetch dt.entity.service", "summarize"), records: []map[string]any{{"n": 19}}})
 	got := e.mustTestIntegration(admin, in.IntegrationID)
 	if got.Status != "active" || !strings.Contains(got.StatusMessage, "19 services") {
 		t.Errorf("matching scope: %+v", got)
 	}
 
-	dt.answer(dtAnswer{match: whenQuery("dt.entity.service", "summarize"), records: []map[string]any{{"n": 0}}})
+	dt.answer(dtAnswer{match: whenQuery("fetch dt.entity.service", "summarize"), records: []map[string]any{{"n": 0}}})
 	got = e.mustTestIntegration(admin, in.IntegrationID)
 	if got.Status != "active" || !strings.Contains(strings.ToLower(got.StatusMessage), "matches no services") {
 		t.Errorf("an empty scope is a warning, not a failed integration: %+v", got)
@@ -96,9 +97,13 @@ func TestTestingAScopedIntegrationReportsHowManyServicesTheScopeMatches(t *testi
 }
 
 type evidenceView struct {
-	Platform       string `json:"platform"`
-	Signal         string `json:"signal"`
-	Query          string `json:"query"`
+	Platform string `json:"platform"`
+	Signal   string `json:"signal"`
+	Query    string `json:"query"`
+	Window   struct {
+		Start string `json:"start"`
+		End   string `json:"end"`
+	} `json:"window"`
 	Sampled        bool   `json:"sampled"`
 	Truncated      bool   `json:"truncated"`
 	ScannedRecords int64  `json:"scanned_records"`
@@ -159,7 +164,7 @@ func healthSetup(t *testing.T) *healthFixture {
 	t.Helper()
 	e, dt, admin, app, in := integrationSetup(t)
 	e.setScope(admin, in.IntegrationID, zoneName)
-	dt.answer(dtAnswer{match: whenQuery("dt.entity.service", "summarize"), records: []map[string]any{{"n": 2}}})
+	dt.answer(dtAnswer{match: whenQuery("fetch dt.entity.service", "summarize"), records: []map[string]any{{"n": 2}}})
 	e.mustTestIntegration(admin, in.IntegrationID)
 	dt.answer(dtAnswer{match: whenQuery("fetch dt.entity.service", "fields"), records: []map[string]any{
 		{"id": svcCheckout, "entity.name": "checkout-api", "pg": pgCheckout},
@@ -445,7 +450,9 @@ func TestAFailingSignalDoesNotHideTheOthers(t *testing.T) {
 		t.Errorf("the readable signal must still decide: %+v", h)
 	}
 
-	f.dt.answer(dtAnswer{match: whenQuery("dt.service.request.failure_count"), status: 503})
+	for _, fragment := range []string{"dt.service.request.failure_count", "response_time", "fetch spans", "fetch logs"} {
+		f.dt.answer(dtAnswer{match: whenQuery(fragment), status: 503})
+	}
 	if code := f.askFails(f.user, nil); code != "unreachable" {
 		t.Errorf("every signal failing: code = %q, want unreachable", code)
 	}
@@ -477,5 +484,207 @@ func TestHealthNeverExposesTheToken(t *testing.T) {
 	}
 	if strings.Contains(f.e.logs.String(), "SERVICE-00000000000000A1") {
 		t.Error("tenant data reached the logs")
+	}
+}
+
+// latency scripts the response-time series: p95 values are in microseconds as
+// Dynatrace reports them. The current window ends at the fixed test clock.
+func (f *healthFixture) latency(current, baseline []map[string]any) {
+	now := f.e.clock.Now().UTC().Format(time.RFC3339)
+	f.dt.answer(dtAnswer{match: func(r dtRequest) bool {
+		return strings.Contains(r.Query, "response_time") && r.End != now
+	}, records: baseline})
+	f.dt.answer(dtAnswer{match: func(r dtRequest) bool {
+		return strings.Contains(r.Query, "response_time") && r.End == now
+	}, records: current})
+}
+
+func latencyRow(id string, requests, p95Micros float64) map[string]any {
+	return map[string]any{"dt.entity.service": id, "total": []any{requests}, "p95": []any{p95Micros}}
+}
+
+func TestAResponseTimeRegressionAgainstThePrecedingWindowDegradesHealth(t *testing.T) {
+	tests := []struct {
+		name              string
+		current, baseline []map[string]any
+		want              string
+	}{
+		{"unchanged", []map[string]any{latencyRow(svcCheckout, 9000, 100000)}, []map[string]any{latencyRow(svcCheckout, 9000, 100000)}, "healthy"},
+		{"under twice the baseline", []map[string]any{latencyRow(svcCheckout, 9000, 190000)}, []map[string]any{latencyRow(svcCheckout, 9000, 100000)}, "healthy"},
+		{"twice the baseline", []map[string]any{latencyRow(svcCheckout, 9000, 200000)}, []map[string]any{latencyRow(svcCheckout, 9000, 100000)}, "degraded"},
+		{"one service regressed among steady ones", []map[string]any{latencyRow(svcCheckout, 9000, 100000), latencyRow(svcPayments, 9000, 900000)}, []map[string]any{latencyRow(svcCheckout, 9000, 100000), latencyRow(svcPayments, 9000, 100000)}, "degraded"},
+		{"too few requests to judge", []map[string]any{latencyRow(svcCheckout, 10, 900000)}, []map[string]any{latencyRow(svcCheckout, 9000, 100000)}, "healthy"},
+		{"no baseline traffic", []map[string]any{latencyRow(svcCheckout, 9000, 900000)}, nil, "healthy"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := healthSetup(t)
+			f.traffic(perService(svcCheckout, 9000, 0))
+			f.latency(tt.current, tt.baseline)
+			h := f.mustAsk()
+			if h.Status != tt.want {
+				t.Errorf("status = %q, want %q: %+v", h.Status, tt.want, h.signal(t, "latency"))
+			}
+			if tt.want == "degraded" && h.DrivenBy != "latency" {
+				t.Errorf("driven_by = %q", h.DrivenBy)
+			}
+		})
+	}
+}
+
+func TestLatencyIsReportedInMillisecondsWithItsBaseline(t *testing.T) {
+	f := healthSetup(t)
+	f.traffic(perService(svcCheckout, 9000, 0))
+	f.latency([]map[string]any{latencyRow(svcCheckout, 9000, 250000)}, []map[string]any{latencyRow(svcCheckout, 9000, 100000)})
+
+	l := f.mustAsk().signal(t, "latency")
+	if l.Data["p95_ms"] != 250.0 || l.Data["baseline_p95_ms"] != 100.0 {
+		t.Errorf("latency data = %+v", l.Data)
+	}
+	if len(l.Evidence) != 2 || l.Evidence[0].Window == l.Evidence[1].Window {
+		t.Errorf("both windows must be backed by evidence: %+v", l.Evidence)
+	}
+}
+
+func failedSpans(counts ...float64) []map[string]any {
+	var rows []map[string]any
+	for i, c := range counts {
+		rows = append(rows, map[string]any{"dt.entity.service": []string{svcCheckout, svcPayments}[i], "failed": c})
+	}
+	return rows
+}
+
+func TestFailedSpansAreCountedAndTheirExceptionsListed(t *testing.T) {
+	tests := []struct {
+		name   string
+		failed []float64
+		want   string
+	}{
+		{"none", nil, "healthy"},
+		{"a few", []float64{3, 2}, "healthy"},
+		{"a burst", []float64{8, 2}, "degraded"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := healthSetup(t)
+			f.traffic(perService(svcCheckout, 9000, 0))
+			f.dt.answer(dtAnswer{match: whenQuery("fetch spans", "request.is_failed", "dt.entity.service"), records: failedSpans(tt.failed...)})
+			f.dt.answer(dtAnswer{match: whenQuery("fetch spans", "exception.type"), records: []map[string]any{
+				{"type": "java.net.SocketTimeoutException", "n": 7}, {"type": "java.lang.NullPointerException", "n": 3},
+			}})
+
+			h := f.mustAsk()
+			s := h.signal(t, "failed_spans")
+			if h.Status != tt.want {
+				t.Errorf("status = %q, want %q: %+v", h.Status, tt.want, s)
+			}
+			raw, _ := json.Marshal(s.Data)
+			if len(tt.failed) > 0 && !strings.Contains(string(raw), "SocketTimeoutException") {
+				t.Errorf("the top exceptions are missing: %s", raw)
+			}
+		})
+	}
+}
+
+const (
+	podCheckout = "CLOUD_APPLICATION_INSTANCE-00000000000000C1"
+	podOther    = "CLOUD_APPLICATION_INSTANCE-00000000000000C9"
+)
+
+func (f *healthFixture) podsAndLogs(counts []map[string]any, messages ...string) {
+	f.dt.answer(dtAnswer{match: whenQuery("fetch spans", "cloud_application_instance"), records: []map[string]any{
+		{"dt.entity.cloud_application_instance": podCheckout},
+	}})
+	f.dt.answer(dtAnswer{match: whenQuery("fetch logs", "summarize"), records: counts})
+	var rows []map[string]any
+	for _, m := range messages {
+		rows = append(rows, map[string]any{"content": m})
+	}
+	f.dt.answer(dtAnswer{match: whenQuery("fetch logs", "fields"), records: rows})
+}
+
+func TestErrorLogsOfTheScopesWorkloadsAreCountedAndGrouped(t *testing.T) {
+	f := healthSetup(t)
+	f.traffic(perService(svcCheckout, 9000, 0))
+	f.podsAndLogs([]map[string]any{{"loglevel": "ERROR", "n": 12}, {"loglevel": "FATAL", "n": 1}},
+		"Timeout calling payments after 3000 ms", "Timeout calling payments after 5000 ms", "Timeout calling payments after 4100 ms",
+		"Cannot connect to mongo at 10.1.2.3")
+
+	h := f.mustAsk()
+	logs := h.signal(t, "error_logs")
+	if logs.Status != "degraded" || h.Status != "degraded" || h.DrivenBy != "error_logs" {
+		t.Fatalf("status = %q, logs = %+v", h.Status, logs)
+	}
+	raw, _ := json.Marshal(logs.Data)
+	body := string(raw)
+	if !strings.Contains(body, `"errors":13`) || !strings.Contains(body, "Timeout calling payments") {
+		t.Errorf("logs data = %s", body)
+	}
+	if strings.Count(body, "Timeout calling payments") != 1 {
+		t.Errorf("messages that differ only by numbers must be grouped: %s", body)
+	}
+	for _, q := range f.dt.queries() {
+		if strings.Contains(q, "fetch logs") && (!strings.Contains(q, podCheckout) || strings.Contains(q, podOther)) {
+			t.Errorf("logs must be read only for the instances of the scope: %s", q)
+		}
+	}
+}
+
+func TestFewErrorLogsAreReportedButDoNotDegradeHealth(t *testing.T) {
+	f := healthSetup(t)
+	f.traffic(perService(svcCheckout, 9000, 0))
+	f.podsAndLogs([]map[string]any{{"loglevel": "ERROR", "n": 4}}, "something failed")
+
+	h := f.mustAsk()
+	if logs := h.signal(t, "error_logs"); h.Status != "healthy" || logs.Status != "healthy" {
+		t.Errorf("status = %q, logs = %+v", h.Status, logs)
+	}
+}
+
+func TestLogsAreNotCorrelatedWhenNoWorkloadCanBeTiedToTheScope(t *testing.T) {
+	f := healthSetup(t)
+	f.traffic(perService(svcCheckout, 9000, 0))
+	f.dt.answer(dtAnswer{match: whenQuery("fetch spans", "cloud_application_instance"), records: nil})
+
+	h := f.mustAsk()
+	logs := h.signal(t, "error_logs")
+	if logs.Status != "not_correlated" || h.Status != "healthy" {
+		t.Errorf("status = %q, logs = %+v", h.Status, logs)
+	}
+	for _, q := range f.dt.queries() {
+		if strings.Contains(q, "fetch logs") {
+			t.Errorf("logs must not be read without a link to the scope: %s", q)
+		}
+	}
+}
+
+func TestLogMessagesAreTruncatedAndSecretsMasked(t *testing.T) {
+	f := healthSetup(t)
+	f.traffic(perService(svcCheckout, 9000, 0))
+	f.podsAndLogs([]map[string]any{{"loglevel": "ERROR", "n": 3}},
+		"login failed for maria@example.com with password=hunter2 and Authorization: Bearer abc.def.ghi",
+		"call used token "+dynatraceToken,
+		strings.Repeat("x", 600))
+
+	raw, _ := json.Marshal(f.mustAsk().signal(t, "error_logs").Data)
+	body := string(raw)
+	for _, leaked := range []string{"maria@example.com", "hunter2", "abc.def.ghi", dynatraceToken, strings.Repeat("x", 300)} {
+		if strings.Contains(body, leaked) {
+			t.Errorf("%q survived in %s", leaked[:min(len(leaked), 20)], body)
+		}
+	}
+	if !strings.Contains(body, "[REDACTED]") {
+		t.Errorf("nothing was masked: %s", body)
+	}
+}
+
+func TestAnUnavailableLogsSignalDoesNotFailTheCheck(t *testing.T) {
+	f := healthSetup(t)
+	f.traffic(perService(svcCheckout, 9000, 0))
+	f.dt.answer(dtAnswer{match: whenQuery("fetch spans", "cloud_application_instance"), status: 503})
+
+	h := f.mustAsk()
+	if logs := h.signal(t, "error_logs"); logs.Status != "unavailable" || h.Status != "healthy" {
+		t.Errorf("status = %q, logs = %+v", h.Status, logs)
 	}
 }

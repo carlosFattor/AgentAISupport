@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -18,6 +19,9 @@ const (
 	signalScope       = "scope"
 	signalProblems    = "problems"
 	signalFailureRate = "failure_rate"
+	signalLatency     = "latency"
+	signalFailedSpans = "failed_spans"
+	signalErrorLogs   = "error_logs"
 )
 
 const (
@@ -64,6 +68,9 @@ func (d *dynatraceSignals) collect(ctx context.Context, win, baseline connector.
 	readers := []func(context.Context) Signal{
 		func(ctx context.Context) Signal { return d.problems(ctx) },
 		func(ctx context.Context) Signal { return d.failureRate(ctx, win) },
+		func(ctx context.Context) Signal { return d.latency(ctx, win, baseline) },
+		func(ctx context.Context) Signal { return d.failedSpans(ctx, win) },
+		func(ctx context.Context) Signal { return d.errorLogs(ctx, win) },
 	}
 	signals := make([]Signal, len(readers))
 	var wg sync.WaitGroup
@@ -233,7 +240,7 @@ func (d *dynatraceSignals) failureRate(ctx context.Context, win connector.Window
 			continue
 		}
 		worst = append(worst, map[string]any{"service_id": r.id, "service": d.services[r.id],
-			"requests": r.total, "failed": r.failed, "failure_rate": pct(r.failed, r.total) / 100})
+			"requests": r.total, "failed": r.failed, "failure_rate": round(pct(r.failed, r.total)/100, 6)})
 		// A service must not hide behind the average of the scope.
 		if s, ok := failureRateStatus(r.total, r.failed); ok && rank(s) > rank(status) {
 			status = s
@@ -243,9 +250,14 @@ func (d *dynatraceSignals) failureRate(ctx context.Context, win connector.Window
 	sig.Status, sig.Reason = status, reason
 	sig.Data["requests"] = total
 	sig.Data["failed"] = failed
-	sig.Data["failure_rate"] = pct(failed, total) / 100
+	sig.Data["failure_rate"] = round(pct(failed, total)/100, 6)
 	sig.Data["worst_services"] = worst
 	return sig
+}
+
+func round(v float64, places int) float64 {
+	p := math.Pow10(places)
+	return math.Round(v*p) / p
 }
 
 func pct(part, whole float64) float64 {
@@ -335,4 +347,298 @@ func num(v any) float64 {
 		return float64(n)
 	}
 	return 0
+}
+
+// p95Stat is the response time of a set of requests over a window.
+type p95Stat struct {
+	requests float64
+	// micros is the request-weighted mean of the per-interval p95, in
+	// microseconds as Dynatrace reports response time.
+	micros float64
+}
+
+// weighted combines per-interval p95 values weighted by their request counts.
+// A p95 of p95s is an approximation, and the signal says so.
+func weighted(counts, p95s any) p95Stat {
+	cs, ps := aligned(counts, p95s)
+	var stat p95Stat
+	var weighted float64
+	for i := range cs {
+		stat.requests += cs[i]
+		weighted += cs[i] * ps[i]
+	}
+	if stat.requests > 0 {
+		stat.micros = weighted / stat.requests
+	}
+	return stat
+}
+
+// aligned returns the points where both series have a value.
+func aligned(a, b any) (xs, ys []float64) {
+	av, _ := a.([]any)
+	bv, _ := b.([]any)
+	for i := 0; i < len(av) && i < len(bv); i++ {
+		if av[i] == nil || bv[i] == nil {
+			continue
+		}
+		xs, ys = append(xs, num(av[i])), append(ys, num(bv[i]))
+	}
+	return xs, ys
+}
+
+func (d *dynatraceSignals) latencyQuery(ids string, w connector.Window) string {
+	return "timeseries total = sum(dt.service.request.count), p95 = percentile(dt.service.request.response_time, 95)," +
+		" by: {dt.entity.service}, filter: {in(dt.entity.service, " + ids + ")}, interval: " + intervalFor(w)
+}
+
+func (d *dynatraceSignals) latency(ctx context.Context, win, baseline connector.Window) Signal {
+	ids, err := dql.EntityIDs(d.serviceIDs)
+	if err != nil {
+		return unavailable(signalLatency, &connector.Error{Kind: connector.KindInvalidRequest, Message: err.Error()})
+	}
+	windows := [2]connector.Window{win, baseline}
+	var evs [2]connector.Evidence
+	var errs [2]error
+	var wg sync.WaitGroup
+	for i := range windows {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			evs[i], errs[i] = d.query(ctx, signalLatency, d.latencyQuery(ids, windows[i]), windows[i], connector.Limits{MaxRecords: maxServices})
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return unavailable(signalLatency, err)
+		}
+	}
+
+	sig := Signal{Name: signalLatency, Data: map[string]any{
+		"method": "request-weighted mean of the p95 of each interval",
+	}, Evidence: []Evidence{evidenceOf(evs[0], signalLatency), evidenceOf(evs[1], signalLatency)}}
+
+	perService := func(ev connector.Evidence) map[string]p95Stat {
+		out := map[string]p95Stat{}
+		for _, rec := range ev.Data {
+			out[str(rec["dt.entity.service"])] = weighted(rec["total"], rec["p95"])
+		}
+		return out
+	}
+	cur, base := perService(evs[0]), perService(evs[1])
+	total := func(m map[string]p95Stat) p95Stat {
+		var all p95Stat
+		var sum float64
+		for _, s := range m {
+			all.requests += s.requests
+			sum += s.requests * s.micros
+		}
+		if all.requests > 0 {
+			all.micros = sum / all.requests
+		}
+		return all
+	}
+	c, b := total(cur), total(base)
+	sig.Data["requests"], sig.Data["baseline_requests"] = c.requests, b.requests
+	sig.Data["p95_ms"], sig.Data["baseline_p95_ms"] = round(c.micros/1000, 1), round(b.micros/1000, 1)
+
+	if c.requests < minRequests || b.requests < minRequests {
+		sig.Status = SignalUnknown
+		sig.Reason = "not enough requests in the window or its baseline to compare response times"
+		return sig
+	}
+	sig.Status, sig.Reason = SignalHealthy, fmt.Sprintf("p95 %.0f ms against %.0f ms in the preceding window", c.micros/1000, b.micros/1000)
+	sig.Data["ratio"] = round(c.micros/b.micros, 2)
+	if b.micros > 0 && c.micros >= latencyRegression*b.micros {
+		sig.Status = SignalDegraded
+		sig.Reason = fmt.Sprintf("p95 is %.1fx the preceding window (%.0f ms against %.0f ms)", c.micros/b.micros, c.micros/1000, b.micros/1000)
+	}
+
+	var regressed []map[string]any
+	for id, cs := range cur {
+		bs, ok := base[id]
+		if !ok || cs.requests < minRequests || bs.requests < minRequests || bs.micros <= 0 || cs.micros < latencyRegression*bs.micros {
+			continue
+		}
+		regressed = append(regressed, map[string]any{"service_id": id, "service": d.services[id],
+			"p95_ms": round(cs.micros/1000, 1), "baseline_p95_ms": round(bs.micros/1000, 1), "ratio": round(cs.micros/bs.micros, 2)})
+	}
+	sort.Slice(regressed, func(i, j int) bool { return regressed[i]["ratio"].(float64) > regressed[j]["ratio"].(float64) })
+	if len(regressed) > worstServices {
+		regressed = regressed[:worstServices]
+	}
+	if len(regressed) > 0 {
+		sig.Data["regressed_services"] = regressed
+		if sig.Status != SignalDegraded {
+			sig.Status = SignalDegraded
+			sig.Reason = fmt.Sprintf("p95 of %s is %.1fx the preceding window", regressed[0]["service"], regressed[0]["ratio"])
+		}
+	}
+	return sig
+}
+
+func (d *dynatraceSignals) failedSpans(ctx context.Context, win connector.Window) Signal {
+	ids, err := dql.EntityIDs(d.serviceIDs)
+	if err != nil {
+		return unavailable(signalFailedSpans, &connector.Error{Kind: connector.KindInvalidRequest, Message: err.Error()})
+	}
+	failed := "fetch spans | filter in(dt.entity.service, " + ids + ") and request.is_failed == true"
+	counts := failed + " | summarize failed = count(), by: {dt.entity.service}"
+	exceptions := failed + " | expand span.events | filter span.events[span_event.name] == \"exception\"" +
+		" | summarize n = count(), by: {type = span.events[exception.type]} | sort n desc | limit 5"
+
+	var cev, xev connector.Evidence
+	var cerr, xerr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		cev, cerr = d.query(ctx, signalFailedSpans, counts, win, connector.Limits{MaxRecords: maxServices})
+	}()
+	go func() {
+		defer wg.Done()
+		xev, xerr = d.query(ctx, signalFailedSpans, exceptions, win, connector.Limits{MaxRecords: 5})
+	}()
+	wg.Wait()
+	if cerr != nil {
+		return unavailable(signalFailedSpans, cerr)
+	}
+
+	sig := Signal{Name: signalFailedSpans, Status: SignalHealthy, Data: map[string]any{}, Evidence: []Evidence{evidenceOf(cev, signalFailedSpans)}}
+	type row struct {
+		id     string
+		failed float64
+	}
+	var rows []row
+	var total float64
+	for _, rec := range cev.Data {
+		r := row{id: str(rec["dt.entity.service"]), failed: num(rec["failed"])}
+		rows = append(rows, r)
+		total += r.failed
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].failed > rows[j].failed })
+	var byService []map[string]any
+	for _, r := range rows {
+		if r.failed > 0 && len(byService) < worstServices {
+			byService = append(byService, map[string]any{"service_id": r.id, "service": d.services[r.id], "failed": r.failed})
+		}
+	}
+	sig.Data["failed"], sig.Data["by_service"] = total, byService
+	sig.Reason = fmt.Sprintf("%.0f failed spans in the window", total)
+	if total >= errorCountDegraded {
+		sig.Status = SignalDegraded
+	}
+
+	if xerr != nil {
+		sig.Data["top_exceptions_unavailable"] = true
+	} else {
+		sig.Evidence = append(sig.Evidence, evidenceOf(xev, signalFailedSpans))
+		var top []map[string]any
+		for _, rec := range xev.Data {
+			top = append(top, map[string]any{"type": clean(str(rec["type"])), "count": num(rec["n"])})
+		}
+		sig.Data["top_exceptions"] = top
+	}
+	return sig
+}
+
+func (d *dynatraceSignals) errorLogs(ctx context.Context, win connector.Window) Signal {
+	ids, err := dql.EntityIDs(d.serviceIDs)
+	if err != nil {
+		return unavailable(signalErrorLogs, &connector.Error{Kind: connector.KindInvalidRequest, Message: err.Error()})
+	}
+	// Logs do not carry the service id. They are tied to the scope through the
+	// workload instances that served the scope's requests.
+	podQuery := "fetch spans | filter in(dt.entity.service, " + ids + ")" +
+		" | summarize n = count(), by: {dt.entity.cloud_application_instance} | limit " + fmt.Sprint(maxServices)
+	pods, err := d.query(ctx, signalErrorLogs, podQuery, win, connector.Limits{MaxRecords: maxServices})
+	if err != nil {
+		return unavailable(signalErrorLogs, err)
+	}
+	var instances []string
+	for _, rec := range pods.Data {
+		if id := str(rec["dt.entity.cloud_application_instance"]); id != "" {
+			instances = append(instances, id)
+		}
+	}
+	instanceIDs, err := dql.EntityIDs(instances)
+	if err != nil || len(instances) == 0 {
+		return Signal{Name: signalErrorLogs, Status: SignalNotCorrelated,
+			Reason: "no workload instance could be tied to the scope's services in the window, so logs are not read",
+			Data:   map[string]any{}, Evidence: []Evidence{evidenceOf(pods, signalErrorLogs)}}
+	}
+
+	base := "fetch logs | filter in(dt.entity.cloud_application_instance, " + instanceIDs + ") and in(loglevel, \"ERROR\", \"FATAL\", \"SEVERE\")"
+	var cev, sev connector.Evidence
+	var cerr, serr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		cev, cerr = d.query(ctx, signalErrorLogs, base+" | summarize n = count(), by: {loglevel}", win, connector.Limits{MaxRecords: 10})
+	}()
+	go func() {
+		defer wg.Done()
+		sev, serr = d.query(ctx, signalErrorLogs, base+" | fields content | limit 200", win, connector.Limits{MaxRecords: 200})
+	}()
+	wg.Wait()
+	if cerr != nil {
+		return unavailable(signalErrorLogs, cerr)
+	}
+
+	sig := Signal{Name: signalErrorLogs, Status: SignalHealthy, Data: map[string]any{},
+		Evidence: []Evidence{evidenceOf(pods, signalErrorLogs), evidenceOf(cev, signalErrorLogs)}}
+	var total float64
+	byLevel := map[string]float64{}
+	for _, rec := range cev.Data {
+		n := num(rec["n"])
+		byLevel[str(rec["loglevel"])] += n
+		total += n
+	}
+	sig.Data["errors"], sig.Data["by_level"], sig.Data["instances"] = total, byLevel, len(instances)
+	sig.Reason = fmt.Sprintf("%.0f error-level log lines in the window", total)
+	if total >= errorCountDegraded {
+		sig.Status = SignalDegraded
+	}
+	if serr != nil {
+		sig.Data["top_messages_unavailable"] = true
+		return sig
+	}
+	sig.Evidence = append(sig.Evidence, evidenceOf(sev, signalErrorLogs))
+	sig.Data["top_messages"] = topMessages(sev.Data)
+	sig.Data["messages_sampled"] = len(sev.Data)
+	return sig
+}
+
+// topMessages groups sampled log lines that differ only by numbers and ids and
+// returns the most frequent groups, masked and truncated.
+func topMessages(rows []map[string]any) []map[string]any {
+	type group struct {
+		example string
+		count   int
+	}
+	groups := map[string]*group{}
+	var order []string
+	for _, rec := range rows {
+		msg := clean(str(rec["content"]))
+		if msg == "" {
+			continue
+		}
+		key := messageKey(msg)
+		if g, ok := groups[key]; ok {
+			g.count++
+			continue
+		}
+		groups[key] = &group{example: msg, count: 1}
+		order = append(order, key)
+	}
+	sort.SliceStable(order, func(i, j int) bool { return groups[order[i]].count > groups[order[j]].count })
+	var top []map[string]any
+	for _, k := range order {
+		if len(top) == worstServices {
+			break
+		}
+		top = append(top, map[string]any{"message": groups[k].example, "count_in_sample": groups[k].count})
+	}
+	return top
 }
