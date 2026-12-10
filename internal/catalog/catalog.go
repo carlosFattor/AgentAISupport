@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -72,6 +73,7 @@ type Service struct {
 	now        func() time.Time
 	sealer     Sealer
 	connectors map[Platform]connector.Connector
+	log        *slog.Logger
 }
 
 // Options carries what the integration operations need: the sealer that
@@ -79,10 +81,16 @@ type Service struct {
 type Options struct {
 	Sealer     Sealer
 	Connectors map[Platform]connector.Connector
+	// Logger defaults to a discarding logger.
+	Logger *slog.Logger
 }
 
 func NewService(repo Repository, auth Authorizer, now func() time.Time, opts Options) *Service {
-	return &Service{repo: repo, auth: auth, now: now, sealer: opts.Sealer, connectors: opts.Connectors}
+	log := opts.Logger
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &Service{repo: repo, auth: auth, now: now, sealer: opts.Sealer, connectors: opts.Connectors, log: log}
 }
 
 func (s *Service) change(actorID string) identity.Change {

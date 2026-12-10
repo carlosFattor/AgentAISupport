@@ -194,6 +194,18 @@ func (s *Store) RecordCheck(ctx context.Context, id string, credentialsVersion i
 		if !exists {
 			return catalog.Integration{}, false, catalog.NotFound("integration")
 		}
+		// The test ran and reached the platform, so it is audited even though its
+		// result was discarded because the credentials changed meanwhile.
+		if err := insertAudit(ctx, tx, audit.Entry{
+			OccurredAt: by.At, ActorUserID: by.ActorID, Action: audit.ActionTestIntegration,
+			ResourceType: audit.ResourceIntegration, ResourceID: id,
+			Details: map[string]any{"status": string(check.Status), "discarded": true},
+		}); err != nil {
+			return catalog.Integration{}, false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return catalog.Integration{}, false, fmt.Errorf("committing integration check: %w", err)
+		}
 		return catalog.Integration{}, false, nil
 	}
 	if err != nil {

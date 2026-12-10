@@ -197,6 +197,7 @@ func (s *Service) TestIntegration(ctx context.Context, actorID, id string) (Inte
 	check := Check{At: s.now()}
 	creds, err := s.open(stored)
 	if err != nil {
+		s.log.Error("integration credentials cannot be decrypted: was the encryption key changed?", "integration_id", id)
 		check.Status, check.Message = StatusMisconfigured, "the stored credentials cannot be decrypted: enter them again"
 	} else {
 		now := s.now()
@@ -210,6 +211,9 @@ func (s *Service) TestIntegration(ctx context.Context, actorID, id string) (Inte
 		if err != nil {
 			return Integration{}, err
 		}
+		if check.Status == "" {
+			return Integration{}, Invalid(check.Message)
+		}
 	}
 
 	updated, applied, err := s.repo.RecordCheck(ctx, id, stored.CredentialsVersion, check, s.change(actorID))
@@ -222,9 +226,11 @@ func (s *Service) TestIntegration(ctx context.Context, actorID, id string) (Inte
 	return updated, nil
 }
 
-// outcome maps a connector result to an integration status. An error that is
-// not a classified connector failure, such as the caller going away, is not an
-// outcome and is returned as err.
+// outcome maps a connector result to an integration status. A request the
+// connector rejected before sending anything is not an outcome of the
+// integration: it comes back with no status, for the caller to report as a
+// validation error. An error that is not a classified connector failure, such
+// as the caller going away, is returned as err.
 func outcome(err error) (Status, string, error) {
 	if err == nil {
 		return StatusActive, "", nil
@@ -234,7 +240,9 @@ func outcome(err error) (Status, string, error) {
 		return "", "", err
 	}
 	switch ce.Kind {
-	case connector.KindMisconfigured, connector.KindInvalidQuery, connector.KindInvalidRequest:
+	case connector.KindInvalidRequest:
+		return "", ce.Message, nil
+	case connector.KindMisconfigured, connector.KindInvalidQuery:
 		return StatusMisconfigured, ce.Message, nil
 	default:
 		return StatusUnreachable, ce.Message, nil
@@ -276,6 +284,7 @@ func (s *Service) ResolveCredentials(ctx context.Context, userID, applicationID,
 	}
 	creds, err := s.open(stored)
 	if err != nil {
+		s.log.Error("integration credentials cannot be decrypted: was the encryption key changed?", "integration_id", stored.ID)
 		return Resolved{}, fmt.Errorf("%w: %w", ErrIntegrationUnavailable, err)
 	}
 	return Resolved{IntegrationID: stored.ID, Platform: platform, Credentials: creds}, nil

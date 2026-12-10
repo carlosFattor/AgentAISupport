@@ -30,10 +30,11 @@ CREATE TABLE application_users (
 );
 CREATE INDEX application_users_user_idx ON application_users (user_id);
 
--- The credential is sealed with AES-256-GCM using the integration id as
--- additional authenticated data, so a sealed value cannot be moved to another
--- row. credentials_version changes on every replacement so a health check that
--- started before a replacement cannot write its result over the new credentials.
+-- The credential is sealed with AES-256-GCM using the environment id and the
+-- platform as additional authenticated data, so a sealed value cannot be moved
+-- to another environment or platform. credentials_version changes on every
+-- replacement so a health check that started before a replacement cannot write
+-- its result over the new credentials.
 CREATE TABLE integrations (
     id                  uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
     application_id      uuid        NOT NULL REFERENCES applications (id),

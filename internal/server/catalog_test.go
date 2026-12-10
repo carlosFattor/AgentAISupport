@@ -617,6 +617,9 @@ func TestCredentialsReplacedDuringATestAreNotMarkedByItsResult(t *testing.T) {
 	if code := failureCode(t, <-done, nil); code != "conflict" {
 		t.Errorf("code = %q, want conflict", code)
 	}
+	if got := e.auditEntries(admin, "test_integration"); len(got.Entries) != 1 || got.Entries[0].Details["discarded"] != true {
+		t.Errorf("a test that ran must be audited even when its result is discarded: %+v", got.Entries)
+	}
 	view := rawJSON(t, e.mustCallTool(admin, "list_applications", nil))
 	if !strings.Contains(view, `"status":"unverified"`) {
 		t.Errorf("the replaced credentials must stay unverified: %s", view)
@@ -641,6 +644,12 @@ func TestStoredCredentialsSurviveARestartButNotAChangedKey(t *testing.T) {
 	}
 	if dt.calls.Load() != calls {
 		t.Error("an unreadable credential must not be sent anywhere")
+	}
+	if !strings.Contains(e.logs.String(), "cannot be decrypted") {
+		t.Error("an operator gets no log signal of the key mismatch")
+	}
+	if strings.Contains(e.logs.String(), dynatraceToken) {
+		t.Error("the token is in the logs")
 	}
 }
 
@@ -704,5 +713,26 @@ func TestInvestigationsResolveCredentialsOnlyForAssignedUsersAndActiveIntegratio
 	}
 	if _, err := catalogSvc.ResolveCredentials(t.Context(), adminID, app.ApplicationID, env, "grafana"); !errors.Is(err, appidentity.ErrNotFound) {
 		t.Errorf("no integration for the platform: err = %v, want not found", err)
+	}
+}
+
+func TestDeactivatedAdminsCannotManageTheCatalog(t *testing.T) {
+	e := newEnv(t, withAdmins(root.Sub, bob.Sub))
+	bot := e.newOpenBot()
+	admin, bobTk := bot.login(root).Access, bot.login(bob).Access
+	app := e.createApplication(admin, "Payments", "prod")
+	bobID := e.whoami(bobTk).UserID
+	e.mustCallTool(admin, "set_user_active", map[string]any{"user_id": bobID, "active": false})
+
+	// The deactivated account is refused at the door and, if it ever got past
+	// it, the service would refuse it too.
+	if res, err := e.callTool(bobTk, "create_application", map[string]any{"name": "Sneaky"}); err == nil && !res.IsError {
+		t.Fatal("a deactivated ADMIN created an application")
+	}
+	if _, err := e.pick().Catalog().CreateApplication(t.Context(), bobID, "Sneaky", nil); !errors.Is(err, appidentity.ErrInactive) {
+		t.Errorf("service call by a deactivated ADMIN: err = %v, want inactive", err)
+	}
+	if apps := e.applications(admin, "list_applications"); len(apps) != 1 || apps[0].ApplicationID != app.ApplicationID {
+		t.Errorf("apps = %+v", apps)
 	}
 }

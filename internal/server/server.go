@@ -40,8 +40,6 @@ const (
 	maxVerifierLen = 128
 
 	minSigningKeyLen = 32
-	// minEncryptionKeyLen is the key material needed for AES-256.
-	minEncryptionKeyLen = 32
 )
 
 // Config holds everything the server needs from its environment.
@@ -122,9 +120,6 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if len(cfg.SigningKey) < minSigningKeyLen {
 		return nil, fmt.Errorf("signing key must be at least %d bytes", minSigningKeyLen)
 	}
-	if len(cfg.EncryptionKey) < minEncryptionKeyLen {
-		return nil, fmt.Errorf("encryption key must be at least %d bytes", minEncryptionKeyLen)
-	}
 	if cfg.DatabaseURL == "" {
 		return nil, errors.New("database URL is required")
 	}
@@ -168,6 +163,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	s.audit = audit.NewService(st, s.users, cfg.Now)
 	s.catalog = catalog.NewService(st, s.users, cfg.Now, catalog.Options{
 		Sealer:     sealer,
+		Logger:     logger,
 		Connectors: map[catalog.Platform]connector.Connector{catalog.PlatformDynatrace: cfg.Dynatrace},
 	})
 	s.queue = queue.New(st.Pool(), queue.Options{Now: cfg.Now, Logger: logger, Timeout: cfg.DBTimeout})
