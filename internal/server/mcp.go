@@ -249,6 +249,8 @@ func (s *Server) newMCPHandler() http.Handler {
 		return nil, out, nil
 	})
 
+	s.registerCatalogTools(srv)
+
 	srv.AddReceivingMiddleware(hideAdminToolsFromUsers)
 
 	return s.requireBearer(mcp.NewStreamableHTTPHandler(
@@ -273,7 +275,7 @@ func hideAdminToolsFromUsers(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		visible := make([]*mcp.Tool, 0, len(list.Tools))
 		for _, t := range list.Tools {
-			if !slices.Contains(adminTools, t.Name) {
+			if !slices.Contains(adminTools, t.Name) && !slices.Contains(catalogAdminTools, t.Name) {
 				visible = append(visible, t)
 			}
 		}

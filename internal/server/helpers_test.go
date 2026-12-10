@@ -23,6 +23,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/carlosFattor/AgentAISupport/internal/connector/dynatrace"
 	"github.com/carlosFattor/AgentAISupport/internal/server"
 )
 
@@ -243,6 +244,8 @@ func newEnv(t *testing.T, mutate ...func(*server.Config)) *env {
 		GoogleClientID:     googleClientID,
 		GoogleClientSecret: googleClientSecret,
 		SigningKey:         testSigningKey,
+		EncryptionKey:      testEncryptionKey,
+		Dynatrace:          dynatrace.New(dynatrace.WithInsecureURLs(), dynatrace.WithRetryWait(time.Millisecond)),
 		Now:                e.clock.Now,
 		Logger:             slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}

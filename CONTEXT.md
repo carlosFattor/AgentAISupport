@@ -193,7 +193,7 @@ A configured connection to an external observability platform (Dynatrace or Graf
 - **Application ID**: Which application uses this integration
 - **Platform**: dynatrace or grafana
 - **Credentials**: Encrypted API tokens or service account tokens
-- **Status**: active, misconfigured, unreachable
+- **Status**: unverified (new or replaced credentials, not tested yet), active, misconfigured, unreachable
 - **Last verified**: Timestamp of last successful health check
 
 **Characteristics:**

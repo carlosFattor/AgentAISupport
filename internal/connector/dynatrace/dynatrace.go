@@ -98,6 +98,17 @@ func (c *Connector) Verify(ctx context.Context, creds connector.Credentials, dql
 	return err
 }
 
+// Validate implements connector.Connector.
+func (c *Connector) Validate(creds connector.Credentials) error {
+	if _, err := c.baseURL(creds); err != nil {
+		return invalid(err.Error())
+	}
+	if strings.TrimSpace(creds.Token) == "" {
+		return invalid("token is empty")
+	}
+	return nil
+}
+
 func (c *Connector) query(ctx context.Context, creds connector.Credentials, req connector.Request) (connector.Evidence, error) {
 	if strings.TrimSpace(req.Query) == "" {
 		return connector.Evidence{}, invalid("query is empty")

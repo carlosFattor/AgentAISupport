@@ -19,8 +19,12 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/carlosFattor/AgentAISupport/internal/audit"
+	"github.com/carlosFattor/AgentAISupport/internal/catalog"
+	"github.com/carlosFattor/AgentAISupport/internal/connector"
+	"github.com/carlosFattor/AgentAISupport/internal/connector/dynatrace"
 	"github.com/carlosFattor/AgentAISupport/internal/identity"
 	"github.com/carlosFattor/AgentAISupport/internal/queue"
+	"github.com/carlosFattor/AgentAISupport/internal/secrets"
 	"github.com/carlosFattor/AgentAISupport/internal/store"
 )
 
@@ -36,6 +40,8 @@ const (
 	maxVerifierLen = 128
 
 	minSigningKeyLen = 32
+	// minEncryptionKeyLen is the key material needed for AES-256.
+	minEncryptionKeyLen = 32
 )
 
 // Config holds everything the server needs from its environment.
@@ -63,6 +69,15 @@ type Config struct {
 	// restart.
 	SigningKey []byte
 
+	// EncryptionKey protects integration credentials at rest and must be at
+	// least 32 bytes. It is mandatory and must stay fixed: a changed key makes
+	// stored credentials unreadable until an ADMIN enters them again.
+	EncryptionKey []byte
+
+	// Dynatrace is the connector used to test Dynatrace integrations; it
+	// defaults to the real one. Tests point it at a fake tenant.
+	Dynatrace connector.Connector
+
 	// AccessTokenTTL defaults to one hour; short values are for exercising
 	// token renewal during manual tests.
 	AccessTokenTTL time.Duration
@@ -83,11 +98,12 @@ type Server struct {
 	log        *slog.Logger
 	router     *gin.Engine
 
-	store *store.Store
-	users *identity.Service
-	audit *audit.Service
-	queue *queue.Queue
-	mcp   http.Handler
+	store   *store.Store
+	users   *identity.Service
+	audit   *audit.Service
+	catalog *catalog.Service
+	queue   *queue.Queue
+	mcp     http.Handler
 
 	googleMu sync.Mutex
 	google   *googleClient
@@ -105,6 +121,9 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	if len(cfg.SigningKey) < minSigningKeyLen {
 		return nil, fmt.Errorf("signing key must be at least %d bytes", minSigningKeyLen)
+	}
+	if len(cfg.EncryptionKey) < minEncryptionKeyLen {
+		return nil, fmt.Errorf("encryption key must be at least %d bytes", minEncryptionKeyLen)
 	}
 	if cfg.DatabaseURL == "" {
 		return nil, errors.New("database URL is required")
@@ -126,6 +145,14 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 
+	sealer, err := secrets.NewSealer(cfg.EncryptionKey)
+	if err != nil {
+		return nil, fmt.Errorf("encryption key: %w", err)
+	}
+	if cfg.Dynatrace == nil {
+		cfg.Dynatrace = dynatrace.New(dynatrace.WithLogger(logger))
+	}
+
 	st, err := store.Open(ctx, cfg.DatabaseURL, cfg.DBTimeout)
 	if err != nil {
 		return nil, err
@@ -139,6 +166,10 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		users:      identity.NewService(st, cfg.AdminSubjects, cfg.Now),
 	}
 	s.audit = audit.NewService(st, s.users, cfg.Now)
+	s.catalog = catalog.NewService(st, s.users, cfg.Now, catalog.Options{
+		Sealer:     sealer,
+		Connectors: map[catalog.Platform]connector.Connector{catalog.PlatformDynatrace: cfg.Dynatrace},
+	})
 	s.queue = queue.New(st.Pool(), queue.Options{Now: cfg.Now, Logger: logger, Timeout: cfg.DBTimeout})
 	s.mcp = s.newMCPHandler()
 	s.router = s.newRouter()
@@ -172,6 +203,10 @@ func (s *Server) recordUserEvent(ctx context.Context, action audit.Action, userI
 // Queue is the job queue backed by the same database. Workers are started by
 // the caller, so the application decides which handlers a process runs.
 func (s *Server) Queue() *queue.Queue { return s.queue }
+
+// Catalog is the application catalog. Investigations resolve integration
+// credentials through it.
+func (s *Server) Catalog() *catalog.Service { return s.catalog }
 
 // Close releases the database connections.
 func (s *Server) Close() { s.store.Close() }

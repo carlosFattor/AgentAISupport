@@ -24,6 +24,10 @@ type Connector interface {
 	Query(ctx context.Context, creds Credentials, req Request) (Evidence, error)
 	// Verify checks that a query is valid without executing it.
 	Verify(ctx context.Context, creds Credentials, query string) error
+	// Validate checks credentials without contacting the platform, so a wrong
+	// URL or an empty token is caught when they are saved. Failures are
+	// KindInvalidRequest errors.
+	Validate(creds Credentials) error
 }
 
 // Credentials identify a platform environment and the read-only token to use.

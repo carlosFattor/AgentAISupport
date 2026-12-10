@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,8 +95,15 @@ func TestUserSignsInWithGoogleAndCallsWhoami(t *testing.T) {
 	}
 	defer session.Close()
 	tools, err := session.ListTools(t.Context(), nil)
-	if err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "whoami" {
-		t.Fatalf("tools = %+v, err = %v; want only whoami", tools, err)
+	var names []string
+	if tools != nil {
+		for _, tool := range tools.Tools {
+			names = append(names, tool.Name)
+		}
+	}
+	slices.Sort(names)
+	if err != nil || !slices.Equal(names, []string{"list_my_applications", "whoami"}) {
+		t.Fatalf("tools = %v, err = %v; want whoami and list_my_applications", names, err)
 	}
 
 	got := e.whoami(tk.Access)

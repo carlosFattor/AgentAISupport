@@ -86,10 +86,14 @@ func TestToolListDependsOnTheCallersRole(t *testing.T) {
 	e := newEnv(t, withAdmins(root.Sub))
 	bot := e.newOpenBot()
 
-	if got := toolNames(t, e, bot.login(alice).Access); !slices.Equal(got, []string{"whoami"}) {
-		t.Errorf("USER sees %v, want only whoami", got)
+	if got := toolNames(t, e, bot.login(alice).Access); !slices.Equal(got, []string{"list_my_applications", "whoami"}) {
+		t.Errorf("USER sees %v, want only list_my_applications and whoami", got)
 	}
-	want := []string{"list_audit_logs", "list_users", "set_user_active", "set_user_role", "whoami"}
+	want := []string{
+		"add_environment", "assign_application", "create_application", "list_applications", "list_audit_logs",
+		"list_my_applications", "list_users", "remove_integration", "set_integration", "set_user_active",
+		"set_user_role", "test_integration", "unassign_application", "update_application", "update_environment", "whoami",
+	}
 	if got := toolNames(t, e, bot.login(root).Access); !slices.Equal(got, want) {
 		t.Errorf("ADMIN sees %v, want %v", got, want)
 	}

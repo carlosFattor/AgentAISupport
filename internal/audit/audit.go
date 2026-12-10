@@ -33,12 +33,25 @@ const (
 	ActionActivateUser        Action = "activate_user"
 	ActionDeactivateUser      Action = "deactivate_user"
 	ActionRegisterClient      Action = "register_client"
+	ActionCreateApplication   Action = "create_application"
+	ActionUpdateApplication   Action = "update_application"
+	ActionCreateEnvironment   Action = "create_environment"
+	ActionUpdateEnvironment   Action = "update_environment"
+	ActionAssignApplication   Action = "assign_application"
+	ActionUnassignApplication Action = "unassign_application"
+	ActionCreateIntegration   Action = "create_integration"
+	ActionReplaceIntegration  Action = "replace_integration"
+	ActionRemoveIntegration   Action = "remove_integration"
+	ActionTestIntegration     Action = "test_integration"
 )
 
 const (
 	ResourceUser         = "user"
 	ResourceOAuthClient  = "oauth_client"
 	ResourceLoginAttempt = "login_attempt"
+	ResourceApplication  = "application"
+	ResourceEnvironment  = "environment"
+	ResourceIntegration  = "integration"
 )
 
 const (

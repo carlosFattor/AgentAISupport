@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/carlosFattor/AgentAISupport/internal/queue"
+	"github.com/carlosFattor/AgentAISupport/internal/secrets"
 	"github.com/carlosFattor/AgentAISupport/internal/server"
 )
 
@@ -56,6 +57,11 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
+	encryptionKey, err := secrets.ParseKey(os.Getenv("ENCRYPTION_KEY"))
+	if err != nil {
+		return fmt.Errorf("parsing ENCRYPTION_KEY: %w", err)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -68,6 +74,7 @@ func run(logger *slog.Logger) error {
 		GoogleClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
 		AdminSubjects:      splitList(os.Getenv("ADMIN_SUBJECTS")),
 		SigningKey:         []byte(os.Getenv("SIGNING_KEY")),
+		EncryptionKey:      encryptionKey,
 		AccessTokenTTL:     accessTTL,
 		RefreshTokenTTL:    refreshTTL,
 		Logger:             logger,

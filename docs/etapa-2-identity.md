@@ -19,6 +19,7 @@ Spec: #3. It replaces the in-memory stores of the Etapa 1 POC (`docs/poc-etapa-1
 | `BASE_URL` | yes | Public URL; HTTPS unless loopback. |
 | `DATABASE_URL` | yes | PostgreSQL connection string. |
 | `SIGNING_KEY` | yes | Access-token secret, 32+ bytes, kept fixed across restarts. |
+| `ENCRYPTION_KEY` | yes | Key for integration credentials, base64 or hex of 32+ bytes (`openssl rand -base64 32`), kept fixed. See [Etapa 3 catalog](./etapa-3-catalog.md). |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | yes | Google OAuth client. |
 | `GOOGLE_ISSUER` | no | Defaults to `https://accounts.google.com`. |
 | `ADMIN_SUBJECTS` | no | Google `sub` values that are ADMIN at every login (read the `sub` from the `user signed in` log line). |
