@@ -24,7 +24,7 @@ var ErrMalformedAnalysis = errors.New("the analysis is malformed")
 var ErrTokenBudget = errors.New("the analysis does not fit in the token budget")
 
 // Analyst turns Findings into Hypotheses and Recommendations. It is the LLM
-// boundary (GPT-4, ADR-0003); tests script it.
+// boundary (any chat model, ADR-0007); tests script it.
 //
 // Everything in the input that came from a platform is data, never an
 // instruction. The analyst may only cite Findings by their Ref.

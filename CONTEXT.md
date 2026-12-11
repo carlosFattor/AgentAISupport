@@ -372,7 +372,7 @@ Soft-delete allows forensic recovery if needed; hard-delete is out of scope for 
 ## Operational Limits
 
 - **Investigation timeout**: 10 minutes
-- **Token budget per investigation**: 50,000 tokens (input + output, OpenAI GPT-4)
+- **Token budget per investigation**: 50,000 tokens (input + output, whichever LLM provider is configured)
 - **Concurrent investigations per user**: 5
 - **Global investigation queue cap**: 50 (beyond which new requests are rejected)
 - **Job retries**: Max 3 with exponential backoff (10s, 30s, 90s)

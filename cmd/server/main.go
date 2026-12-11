@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/carlosFattor/AgentAISupport/internal/investigation"
+	"github.com/carlosFattor/AgentAISupport/internal/llm"
 	"github.com/carlosFattor/AgentAISupport/internal/queue"
 	"github.com/carlosFattor/AgentAISupport/internal/secrets"
 	"github.com/carlosFattor/AgentAISupport/internal/server"
@@ -66,17 +67,9 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var analyst investigation.Analyst
-	if key := os.Getenv("OPENAI_API_KEY"); key != "" {
-		a, err := investigation.NewOpenAIAnalyst(ctx, investigation.OpenAIConfig{
-			APIKey: key,
-		})
-		if err != nil {
-			return fmt.Errorf("configuring the analyst: %w", err)
-		}
-		analyst = a
-	} else {
-		logger.Warn("investigations are disabled: OPENAI_API_KEY is not set")
+	analyst, err := newAnalyst(ctx, logger)
+	if err != nil {
+		return err
 	}
 
 	srv, err := server.New(ctx, server.Config{
@@ -147,6 +140,29 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// newAnalyst builds the investigation analyst from LLM_PROVIDER (openai,
+// anthropic or google), LLM_API_KEY, LLM_MODEL and LLM_BASE_URL. Without a key
+// it returns nil and investigations stay disabled.
+func newAnalyst(ctx context.Context, logger *slog.Logger) (investigation.Analyst, error) {
+	key := os.Getenv("LLM_API_KEY")
+	if key == "" {
+		logger.Warn("investigations are disabled: LLM_API_KEY is not set")
+		return nil, nil
+	}
+	provider, err := llm.ParseProvider(os.Getenv("LLM_PROVIDER"))
+	if err != nil {
+		return nil, err
+	}
+	chat, err := llm.New(ctx, llm.Config{
+		Provider: provider, APIKey: key, Model: os.Getenv("LLM_MODEL"), BaseURL: os.Getenv("LLM_BASE_URL"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("configuring the LLM: %w", err)
+	}
+	logger.Info("investigation analyst configured", "provider", string(provider))
+	return investigation.NewChatModelAnalyst(chat), nil
 }
 
 func getenv(key, fallback string) string {

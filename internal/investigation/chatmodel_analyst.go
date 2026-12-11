@@ -3,18 +3,12 @@ package investigation
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
-	"time"
 
-	"github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 )
-
-// DefaultOpenAIModel is the model the analyst uses (ADR-0003).
-const DefaultOpenAIModel = "gpt-4"
 
 const systemPrompt = `You are a diagnostic analyst for an observability platform. You are given the Findings of an investigation of one application environment, the Evidence they come from, and a note on what could not be read.
 
@@ -33,42 +27,17 @@ Answer with one JSON object and nothing else:
  "hypotheses": [{"ref": "H1", "description": string, "layer": "application"|"infrastructure"|"configuration", "confidence": 0-100, "finding_refs": ["F1"], "reasoning": string, "limitations": [string]}],
  "recommendations": [{"hypothesis_ref": "H1", "layer": "application"|"infrastructure"|"configuration", "description": string, "severity": "info"|"warning"|"critical"}]}`
 
-// OpenAIConfig configures the OpenAI analyst.
-type OpenAIConfig struct {
-	APIKey string
-	// Model defaults to DefaultOpenAIModel.
-	Model string
-	// BaseURL overrides the API endpoint; tests point it at a fake.
-	BaseURL string
-	// Timeout bounds one call; defaults to two minutes.
-	Timeout time.Duration
-}
-
-// OpenAIAnalyst asks an OpenAI chat model, through Eino, for the analysis.
-type OpenAIAnalyst struct {
+// ChatModelAnalyst asks a chat model for the analysis. It works with any
+// model Eino can drive, so the vendor is chosen where the model is built (see
+// package llm), never here (ADR-0007).
+type ChatModelAnalyst struct {
 	chat model.BaseChatModel
 }
 
-var _ Analyst = (*OpenAIAnalyst)(nil)
+var _ Analyst = (*ChatModelAnalyst)(nil)
 
-func NewOpenAIAnalyst(ctx context.Context, cfg OpenAIConfig) (*OpenAIAnalyst, error) {
-	if cfg.APIKey == "" {
-		return nil, errors.New("an OpenAI API key is required")
-	}
-	if cfg.Model == "" {
-		cfg.Model = DefaultOpenAIModel
-	}
-	if cfg.Timeout <= 0 {
-		cfg.Timeout = 2 * time.Minute
-	}
-	temperature := float32(0.2)
-	chat, err := openai.NewChatModel(ctx, &openai.ChatModelConfig{
-		APIKey: cfg.APIKey, Model: cfg.Model, BaseURL: cfg.BaseURL, Timeout: cfg.Timeout, Temperature: &temperature,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("creating the chat model: %w", err)
-	}
-	return &OpenAIAnalyst{chat: chat}, nil
+func NewChatModelAnalyst(chat model.BaseChatModel) *ChatModelAnalyst {
+	return &ChatModelAnalyst{chat: chat}
 }
 
 // answer is the JSON the model is asked for.
@@ -92,7 +61,7 @@ type answer struct {
 	} `json:"recommendations"`
 }
 
-func (a *OpenAIAnalyst) Analyze(ctx context.Context, in AnalysisInput) (Analysis, error) {
+func (a *ChatModelAnalyst) Analyze(ctx context.Context, in AnalysisInput) (Analysis, error) {
 	payload, err := json.Marshal(in)
 	if err != nil {
 		return Analysis{}, fmt.Errorf("encoding the analysis input: %w", err)

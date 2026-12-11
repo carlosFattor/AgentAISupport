@@ -11,7 +11,7 @@ Engineers who support applications monitored by Dynatrace and Grafana spend a lo
 
 An internal platform, the **AI Observability Agent**, exposed to OpenBot as a remote MCP server. A **User** asks about an **Application** and an **Investigation** is registered and returned immediately. A background worker collects **Evidence** from Dynatrace and Grafana, derives **Findings**, formulates ranked **Hypotheses**, and writes a **Report** with **Recommendations**. The user polls status and reads the report. V1 is reactive, read-only and diagnosis-only, with per-user authentication via Google OIDC and platform-issued OAuth tokens.
 
-Domain vocabulary is defined in `CONTEXT.md`; decisions are recorded in `docs/adr/0001`–`0006`.
+Domain vocabulary is defined in `CONTEXT.md`; decisions are recorded in `docs/adr/0001`–`0007`.
 
 ## User Stories
 
@@ -72,7 +72,7 @@ Domain vocabulary is defined in `CONTEXT.md`; decisions are recorded in `docs/ad
 
 ## Implementation Decisions
 
-- **Shape:** modular monolith in Go (Gin), PostgreSQL for persistence and the job queue, Eino for the investigation workflow, one hardcoded OpenAI GPT-4 client (ADR-0003), OpenTelemetry plus `log/slog` for platform observability.
+- **Shape:** modular monolith in Go (Gin), PostgreSQL for persistence and the job queue, Eino for the investigation workflow, an LLM reached through Eino's chat model interface, with the provider (OpenAI, Anthropic or Google) chosen by configuration (ADR-0007, which supersedes the hardcoded GPT-4 of ADR-0003), OpenTelemetry plus `log/slog` for platform observability.
 - **Modules:** MCP Server (tool surface only), Application Services (all business rules and authorization), Identity & OAuth (Google OIDC with Authorization Code + PKCE; platform-issued short-lived access tokens; rotating refresh tokens stored as hashes), Catalog (Applications, Environments, Services, Integrations), Investigation (lifecycle, Evidence, Findings, Hypotheses, Recommendations, Report), Worker/Queue (PostgreSQL-backed, leases, retries, backoff), Connectors (Dynatrace, Grafana; read-only, normalise to Evidence), Audit.
 - **MCP tools (V1):** `list_applications`, `get_application_health`, `start_investigation`, `get_investigation_status`, `get_investigation_report`, `list_investigations`. Later: `get_application_metrics`, `get_investigation_evidence`. Errors are returned as a machine-readable code plus a human-readable message.
 - **Tokens:** the Google token is never used as an MCP token. No `revoked_at`, `last_used_at` or session-history fields in V1; invalidate by deleting records. Validate issuer, audience, signature and expiry.

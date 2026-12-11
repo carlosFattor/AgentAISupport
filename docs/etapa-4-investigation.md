@@ -12,7 +12,7 @@ sequenceDiagram
     participant D as PostgreSQL
     participant W as Worker
     participant P as Dynatrace and Grafana
-    participant L as GPT-4
+    participant L as LLM (configured provider)
 
     U->>S: Start(user, application, environment, description, window)
     S->>D: one transaction: investigation (pending), job, audit entry
@@ -32,7 +32,7 @@ sequenceDiagram
     S-->>U: status, Report
 ```
 
-The workflow is an Eino chain of four steps (resolve, gather, observe, analyze) run by the worker's job handler for the kind `investigation`. The analyst is an Eino OpenAI chat model; the model is `gpt-4` (ADR-0003: no provider configuration; the small `Analyst` boundary exists so tests can script the LLM).
+The workflow is an Eino chain of four steps (resolve, gather, observe, analyze) run by the worker's job handler for the kind `investigation`. The analyst talks to any Eino chat model, so the LLM is not tied to a vendor (ADR-0007): the provider is chosen by configuration in `internal/llm` (OpenAI, Anthropic or Google), and `internal/investigation` never names one. The `Analyst` boundary also lets tests script the LLM.
 
 ## Status
 
@@ -56,7 +56,7 @@ An Investigation whose job failed without the handler saying so (a lease that ex
 - The user must be an active ADMIN or assigned to the Application, otherwise not found. The Environment may be left out when the Application has exactly one; otherwise it is required.
 - `Description` is required, at most 2000 characters.
 - `Window` follows the shared connector rule (at most 7 days long, starting no earlier than 7 days ago) and must not end in the future.
-- Investigations need an analyst. Without `OPENAI_API_KEY` the server logs that Investigations are disabled, registers no handler and `Start` is refused.
+- Investigations need an analyst. Without `LLM_API_KEY` the server logs that Investigations are disabled, registers no handler and `Start` is refused.
 
 `Get(userID, id)` returns the Investigation, its steps and, once it is completed or timed out, the Report. A USER reads only their own; an ADMIN reads any; anyone else gets not found. A USER who lost access to the Application no longer reads its Investigations either. Investigations older than 90 days are not returned (ADR-0005; a purge is not built yet).
 
@@ -109,7 +109,10 @@ Data quality flags: `integration_unavailable`, `integration_not_configured`, `si
 
 | Variable | Purpose |
 | --- | --- |
-| `OPENAI_API_KEY` | Enables Investigations. Never logged. |
+| `LLM_API_KEY` | Enables Investigations. Never logged. |
+| `LLM_PROVIDER` | `openai` (default), `anthropic` or `google` |
+| `LLM_MODEL` | Required for `anthropic` and `google`; `gpt-4` by default for `openai` |
+| `LLM_BASE_URL` | Optional: a gateway or a compatible endpoint |
 | `GRAFANA_LOG_LABEL`, `GRAFANA_METRIC_LABEL` | Labels that hold the Application name in Loki and Prometheus (`app`, `job`) |
 
 ## Known gaps
@@ -119,7 +122,8 @@ Data quality flags: `integration_unavailable`, `integration_not_configured`, `si
 - No traces (Dynatrace spans beyond failed spans, Grafana Tempo) and no service dependency mapping; the Findings are per signal, not per service graph.
 - Dynatrace Evidence holds each signal's summary, not raw rows.
 - The 90-day retention is a read filter; nothing purges old rows.
-- The analyst is only exercised against a fake OpenAI endpoint; it has not been run against the real API.
+- The analyst is only exercised against fakes of the OpenAI, Anthropic and Google APIs; it has not been run against a real one. The prompt and the JSON answer format are the same for every provider, and a provider that follows them less well may need its own tuning.
+- Adding a provider that Eino has a model for is one case in `internal/llm`. A provider without one needs its own `model.BaseChatModel`.
 - Steps and token usage of an attempt that failed and was retried are not stored (only the log has them), and each attempt gets the whole token budget, so an Investigation that needed retries can spend it up to three times.
 - Cross-signal temporal analysis is left to the analyst: the rules only look at the time profile of one series. Conflicts between platforms are flagged only when the analyst reports them.
 - An empty result counts as Evidence: a Grafana that matches nothing for the Application yields Evidence with no records, not a failure.
@@ -132,4 +136,4 @@ Data quality flags: `integration_unavailable`, `integration_not_configured`, `si
 go test ./internal/investigation
 ```
 
-One seam: an Investigation is started through the service and run by the real worker over a real PostgreSQL database, with only the Connectors and the analyst faked. The tests cover the traceable Report, degraded and failed integrations, no anomalies, untraceable conclusions, conflicting and sampled Evidence, retries, the token budget, the timeout, immutability, access, and the audit log. The OpenAI analyst has its own tests against a fake endpoint.
+One seam: an Investigation is started through the service and run by the real worker over a real PostgreSQL database, with only the Connectors and the analyst faked. The tests cover the traceable Report, degraded and failed integrations, no anomalies, untraceable conclusions, conflicting and sampled Evidence, retries, the token budget, the timeout, immutability, access, and the audit log. The chat model analyst has its own tests against fakes of the OpenAI, Anthropic and Google APIs, and `internal/llm` tests the provider and model selection (`go test ./internal/llm ./internal/investigation`).

@@ -1,7 +1,7 @@
 # ADR-0003: Hardcoded OpenAI GPT-4 (No LLM Abstraction)
 
 **Date:** 2026-12-04  
-**Status:** Accepted (V1)
+**Status:** Superseded by [ADR-0007](./0007-llm-provider-agnostic.md)
 
 ## Context
 
