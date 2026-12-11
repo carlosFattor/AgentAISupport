@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/carlosFattor/AgentAISupport/internal/investigation"
 	"github.com/carlosFattor/AgentAISupport/internal/queue"
 	"github.com/carlosFattor/AgentAISupport/internal/secrets"
 	"github.com/carlosFattor/AgentAISupport/internal/server"
@@ -65,6 +66,19 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var analyst investigation.Analyst
+	if key := os.Getenv("OPENAI_API_KEY"); key != "" {
+		a, err := investigation.NewOpenAIAnalyst(ctx, investigation.OpenAIConfig{
+			APIKey: key, Model: os.Getenv("OPENAI_MODEL"), BaseURL: os.Getenv("OPENAI_BASE_URL"),
+		})
+		if err != nil {
+			return fmt.Errorf("configuring the analyst: %w", err)
+		}
+		analyst = a
+	} else {
+		logger.Warn("investigations are disabled: OPENAI_API_KEY is not set")
+	}
+
 	srv, err := server.New(ctx, server.Config{
 		BaseURL:            os.Getenv("BASE_URL"),
 		DatabaseURL:        os.Getenv("DATABASE_URL"),
@@ -75,6 +89,9 @@ func run(logger *slog.Logger) error {
 		AdminSubjects:      splitList(os.Getenv("ADMIN_SUBJECTS")),
 		SigningKey:         []byte(os.Getenv("SIGNING_KEY")),
 		EncryptionKey:      encryptionKey,
+		Analyst:            analyst,
+		GrafanaLogLabel:    os.Getenv("GRAFANA_LOG_LABEL"),
+		GrafanaMetricLabel: os.Getenv("GRAFANA_METRIC_LABEL"),
 		AccessTokenTTL:     accessTTL,
 		RefreshTokenTTL:    refreshTTL,
 		Logger:             logger,
@@ -91,14 +108,17 @@ func run(logger *slog.Logger) error {
 		IdleTimeout:       2 * time.Minute,
 	}
 
-	// The worker shares this process. No handler is registered yet, so it is
-	// idle until a feature (investigations) registers one.
+	// The worker shares this process. It runs Investigations when an analyst
+	// is configured and is otherwise idle.
 	worker := queue.NewWorker(srv.Queue(), queue.WorkerConfig{
 		ID:            workerID(),
 		Concurrency:   concurrency,
 		PollInterval:  pollInterval,
 		ShutdownGrace: shutdownGrace,
 	})
+	if analyst != nil {
+		worker.Register(investigation.JobKind, srv.Investigations().Handle)
+	}
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)

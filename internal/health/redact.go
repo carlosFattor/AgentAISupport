@@ -47,3 +47,10 @@ var (
 func messageKey(s string) string {
 	return spaces.ReplaceAllString(strings.ToLower(digitsOrHex.ReplaceAllString(s, "#")), " ")
 }
+
+// Redact masks what looks like a secret or an email address in text that came
+// from a platform and bounds its length.
+func Redact(s string) string { return clean(s) }
+
+// MessageKey groups messages that differ only by numbers and identifiers.
+func MessageKey(s string) string { return messageKey(s) }

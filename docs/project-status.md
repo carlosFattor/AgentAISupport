@@ -1,6 +1,6 @@
 # Project status
 
-AI Observability Agent V1, as of 2026-12-10. Roadmap: [ai-observability-agent-roadmap-v1.md](./ai-observability-agent-roadmap-v1.md). Specs: #1 (V1), #2 (Etapa 1), #3, #4 and #5 (Etapa 2), #6, #7, #8 and #9 (Etapa 3).
+AI Observability Agent V1, as of 2026-12-10. Roadmap: [ai-observability-agent-roadmap-v1.md](./ai-observability-agent-roadmap-v1.md). Specs: #1 (V1), #2 (Etapa 1), #3, #4 and #5 (Etapa 2), #6, #7, #8 and #9 (Etapa 3), #10 (Etapa 4).
 
 ## Roadmap progress
 
@@ -9,7 +9,7 @@ flowchart LR
     E1["Etapa 1<br/>POC OpenBot + MCP + Google auth<br/>DONE, GO decision"]:::done
     E2["Etapa 2<br/>Backend foundation<br/>DONE, 3 slices"]:::done
     E3["Etapa 3<br/>Dynatrace and Grafana connectors<br/>DONE: Grafana connector and Integration added"]:::done
-    E4["Etapa 4<br/>Investigation agent with Eino<br/>NOT STARTED"]:::todo
+    E4["Etapa 4<br/>Investigation agent with Eino<br/>DONE: workflow and Report, not on MCP yet"]:::done
     E5["Etapa 5<br/>Full OpenBot integration<br/>NOT STARTED"]:::todo
     E6["Etapa 6<br/>Production readiness<br/>NOT STARTED"]:::todo
 
@@ -25,7 +25,8 @@ flowchart LR
 | 1. POC | Remote MCP over Streamable HTTP, OAuth for OpenBot, Google sign-in, two-user isolation, token renewal, all validated with the real OpenBot desktop app | HTTPS not exercised (only `localhost`); PolyForm license accepted for personal use |
 | 2. Foundation | PostgreSQL identity and tokens, RBAC (ADMIN and USER) with admin tools, append-only audit log with a read tool, generic job queue and worker | No job handler yet; no rate limiting; see the known gaps in the Etapa 2 docs |
 | 3. Connectors | Dynatrace connector (DQL, read-only token, Evidence), Applications and Environments with user assignment, Dynatrace Integrations with encrypted tokens and a tested status, management zone scope, `get_application_health` with fixed rules, all verified against the Dynatrace trial tenant. Grafana connector (PromQL and LogQL through the data source proxy, service account token) and Grafana Integrations, verified against the local stack in `dev/grafana` | Grafana in application health and Grafana traces (Tempo); services and dependency mapping; problems raised only on a workload are not matched; no rate limit across health requests; no tool to remove Applications or Environments; no encryption key rotation |
-| 4 to 6 | Nothing yet | The LLM workflow, the investigation tools and a deployment target |
+| 4. Investigation agent | `internal/investigation`: an Eino workflow run by the worker. It reads Dynatrace and Grafana in parallel, derives Findings with fixed rules, asks GPT-4 for Hypotheses and Recommendations and stores a Report where each conclusion cites stored Evidence. Degraded mode, retries, token budget, timeout with partial results and immutability are tested against real PostgreSQL | Not exposed over MCP (Etapa 5), so the concurrency limits and rate limit are not enforced; Grafana is selected by Application name; the OpenAI analyst has only run against a fake endpoint. See [Etapa 4](./etapa-4-investigation.md) |
+| 5 and 6 | Nothing yet | The OpenBot tools for Investigations, and a deployment target |
 
 ## What the running system looks like today
 
@@ -163,6 +164,7 @@ stateDiagram-v2
 | Applications, environments, assignments, integrations | `internal/catalog`, `internal/secrets` | [Etapa 3 catalog](./etapa-3-catalog.md) |
 | Dynatrace connector | `internal/connector` | [Etapa 3 Dynatrace connector](./etapa-3-dynatrace-connector.md) |
 | Application health | `internal/health`, `internal/dql` | [Etapa 3 health](./etapa-3-health.md) |
+| Investigations | `internal/investigation` | [Etapa 4](./etapa-4-investigation.md) |
 | PostgreSQL access and migrations | `internal/store` | database diagram in the identity doc |
 | Test helpers | `internal/testkit` | |
 | POC report | | [POC Etapa 1](./poc-etapa-1.md) |
@@ -189,4 +191,4 @@ gitGraph
 
 ## Next step
 
-Etapa 4, the investigation agent: it can reuse `ResolveCredentials` for both platforms (an Integration that is not active leaves the investigation in the degraded mode of ADR-0004) and the health signals as its starting evidence. Access to the company's real Grafana and its data sources still has to be confirmed before relying on the Grafana Integration.
+Etapa 5, the OpenBot integration: MCP tools `start_investigation`, `get_investigation_status`, `get_investigation_report` and `list_investigations` over the Investigation service, with the per-user concurrency limit, the global queue cap and the start rate limit. Before that, run the OpenAI analyst against the real API and confirm access to the company's real Grafana, its data sources and the labels that identify an Application there.

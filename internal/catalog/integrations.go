@@ -447,6 +447,15 @@ func (s *Service) ResolveEnvironment(ctx context.Context, userID, applicationID,
 	return Environment{}, NotFound("environment")
 }
 
+// ResolveApplication returns an application a user may reach: an active ADMIN
+// or a user assigned to it. Anyone else learns nothing about it: NotFound.
+func (s *Service) ResolveApplication(ctx context.Context, userID, applicationID string) (Application, error) {
+	if err := s.requireAccess(ctx, userID, applicationID); err != nil {
+		return Application{}, err
+	}
+	return s.repo.GetApplication(ctx, applicationID)
+}
+
 func (s *Service) open(stored StoredIntegration) (connector.Credentials, error) {
 	token, err := s.sealer.Open(stored.SealedToken, stored.Nonce, integrationAAD(stored.EnvironmentID, stored.Platform))
 	if err != nil {

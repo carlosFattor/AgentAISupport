@@ -191,16 +191,30 @@ func (s *Service) check(ctx context.Context, userID string, req Request) (Result
 		EvaluatedAt:   started,
 	}
 
-	signals, err := newDynatraceSignals(conn, resolved.Credentials, resolved.ManagementZone, s.now).collect(ctx, win, baseline)
+	signals, err := DynatraceSignals(ctx, conn, resolved.Credentials, resolved.ManagementZone, win, baseline, s.now)
 	if err != nil {
 		return Result{}, err
-	}
-	for i := range signals {
-		signals[i].Confidence = confidenceOf(signals[i])
 	}
 	result.Signals = signals
 	result.Status, result.DrivenBy, result.Reason = decide(signals)
 	return result, nil
+}
+
+// DynatraceSignals reads the signals of a management zone for a window and
+// the baseline it is compared with, in parallel, and judges each with the
+// fixed rules. A signal the platform cannot provide is marked unavailable;
+// the error is the connector's classified error when the scope cannot be read
+// or no signal could be read at all. Callers authorize the request and resolve
+// the credentials themselves.
+func DynatraceSignals(ctx context.Context, conn connector.Connector, creds connector.Credentials, zone string, win, baseline connector.Window, now func() time.Time) ([]Signal, error) {
+	signals, err := newDynatraceSignals(conn, creds, zone, now).collect(ctx, win, baseline)
+	if err != nil {
+		return nil, err
+	}
+	for i := range signals {
+		signals[i].Confidence = confidenceOf(signals[i])
+	}
+	return signals, nil
 }
 
 func confidenceOf(s Signal) string {

@@ -19,6 +19,7 @@ A reactive, user-initiated diagnostic session that gathers evidence from integra
 - **Started at**, **completed at**: Timestamps
 - **Report**: Structured JSON containing evidence, findings, hypotheses, and recommendations
 - **Job ID**: Link to the async job executing the investigation
+- **Reason**: Why it failed or timed out, never holding secrets
 
 **Lifetime:**
 1. User calls `start_investigation(app_id, description, time_window)`
@@ -354,7 +355,7 @@ Transitions:
 - **pending → running**: Worker acquires the job
 - **running → completed**: All investigation steps finish; report is ready
 - **running → failed**: Unrecoverable error (bad app ID, all integrations down, job max retries exceeded)
-- **running → timeout**: 10 minutes elapsed; return partial results (evidence collected so far)
+- **running → timeout**: the deadline elapsed; return partial results (evidence collected so far). The deadline is 10 minutes, or earlier when the queue would cancel the handler before that (about 9 minutes 30 seconds with the 10-minute lease), so the outcome can still be stored
 
 ---
 

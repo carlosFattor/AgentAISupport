@@ -44,15 +44,18 @@ const (
 	ActionRemoveIntegration   Action = "remove_integration"
 	ActionSetIntegrationScope Action = "set_integration_scope"
 	ActionTestIntegration     Action = "test_integration"
+	ActionCreateInvestigation Action = "create_investigation"
+	ActionFinishInvestigation Action = "finish_investigation"
 )
 
 const (
-	ResourceUser         = "user"
-	ResourceOAuthClient  = "oauth_client"
-	ResourceLoginAttempt = "login_attempt"
-	ResourceApplication  = "application"
-	ResourceEnvironment  = "environment"
-	ResourceIntegration  = "integration"
+	ResourceUser          = "user"
+	ResourceOAuthClient   = "oauth_client"
+	ResourceLoginAttempt  = "login_attempt"
+	ResourceApplication   = "application"
+	ResourceEnvironment   = "environment"
+	ResourceIntegration   = "integration"
+	ResourceInvestigation = "investigation"
 )
 
 const (

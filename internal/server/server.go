@@ -25,6 +25,7 @@ import (
 	"github.com/carlosFattor/AgentAISupport/internal/connector/grafana"
 	"github.com/carlosFattor/AgentAISupport/internal/health"
 	"github.com/carlosFattor/AgentAISupport/internal/identity"
+	"github.com/carlosFattor/AgentAISupport/internal/investigation"
 	"github.com/carlosFattor/AgentAISupport/internal/queue"
 	"github.com/carlosFattor/AgentAISupport/internal/secrets"
 	"github.com/carlosFattor/AgentAISupport/internal/store"
@@ -81,6 +82,18 @@ type Config struct {
 	// to the real one. Tests point it at a fake Grafana.
 	Grafana connector.Connector
 
+	// Analyst is the LLM that interprets the Findings of an Investigation.
+	// Without one, Investigations cannot be started.
+	Analyst investigation.Analyst
+	// InvestigationTimeout defaults to the Investigation limit of ten minutes;
+	// tests shorten it.
+	InvestigationTimeout time.Duration
+	// GrafanaLogLabel and GrafanaMetricLabel name the labels that identify an
+	// Application in Loki streams and Prometheus series; they default to "app"
+	// and "job".
+	GrafanaLogLabel    string
+	GrafanaMetricLabel string
+
 	// AccessTokenTTL defaults to one hour; short values are for exercising
 	// token renewal during manual tests.
 	AccessTokenTTL time.Duration
@@ -107,6 +120,7 @@ type Server struct {
 	catalog *catalog.Service
 	health  *health.Service
 	queue   *queue.Queue
+	invs    *investigation.Service
 	mcp     http.Handler
 
 	googleMu sync.Mutex
@@ -181,6 +195,15 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	s.health = health.NewService(s.catalog,
 		map[catalog.Platform]connector.Connector{catalog.PlatformDynatrace: cfg.Dynatrace}, cfg.Now, logger)
 	s.queue = queue.New(st.Pool(), queue.Options{Now: cfg.Now, Logger: logger, Timeout: cfg.DBTimeout})
+	s.invs = investigation.NewService(st, s.queue, s.users, s.catalog, investigation.Options{
+		Connectors: map[catalog.Platform]connector.Connector{
+			catalog.PlatformDynatrace: cfg.Dynatrace,
+			catalog.PlatformGrafana:   cfg.Grafana,
+		},
+		Analyst: cfg.Analyst, Timeout: cfg.InvestigationTimeout,
+		GrafanaLogLabel: cfg.GrafanaLogLabel, GrafanaMetricLabel: cfg.GrafanaMetricLabel,
+		Now: cfg.Now, Logger: logger,
+	})
 	s.mcp = s.newMCPHandler()
 	s.router = s.newRouter()
 	return s, nil
@@ -217,6 +240,10 @@ func (s *Server) Queue() *queue.Queue { return s.queue }
 // Catalog is the application catalog. Investigations resolve integration
 // credentials through it.
 func (s *Server) Catalog() *catalog.Service { return s.catalog }
+
+// Investigations starts, runs and reads Investigations. The worker runs them
+// once the caller registers its Handle for investigation.JobKind.
+func (s *Server) Investigations() *investigation.Service { return s.invs }
 
 // Close releases the database connections.
 func (s *Server) Close() { s.store.Close() }
