@@ -24,6 +24,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/carlosFattor/AgentAISupport/internal/connector/dynatrace"
+	"github.com/carlosFattor/AgentAISupport/internal/connector/grafana"
 	"github.com/carlosFattor/AgentAISupport/internal/server"
 )
 
@@ -246,6 +247,7 @@ func newEnv(t *testing.T, mutate ...func(*server.Config)) *env {
 		SigningKey:         testSigningKey,
 		EncryptionKey:      testEncryptionKey,
 		Dynatrace:          dynatrace.New(dynatrace.WithInsecureURLs(), dynatrace.WithRetryWait(time.Millisecond)),
+		Grafana:            grafana.New(grafana.WithRetryWait(time.Millisecond)),
 		Now:                e.clock.Now,
 		Logger:             slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}

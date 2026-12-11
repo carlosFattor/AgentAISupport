@@ -38,9 +38,9 @@ type environmentOutput struct {
 type setIntegrationInput struct {
 	ApplicationID string `json:"application_id" jsonschema:"the application"`
 	EnvironmentID string `json:"environment_id" jsonschema:"the environment of that application the integration is for"`
-	Platform      string `json:"platform" jsonschema:"the platform; only dynatrace for now"`
-	URL           string `json:"url" jsonschema:"the Grail environment URL, for example https://abc12345.apps.dynatrace.com"`
-	Token         string `json:"token" jsonschema:"a read-only platform token; it is stored encrypted and never shown again"`
+	Platform      string `json:"platform" jsonschema:"the platform: dynatrace or grafana"`
+	URL           string `json:"url" jsonschema:"the platform URL: the Grail environment URL for dynatrace, for example https://abc12345.apps.dynatrace.com, or the Grafana URL for grafana, for example https://grafana.example.com"`
+	Token         string `json:"token" jsonschema:"a read-only platform token (a Viewer service account token for grafana); it is stored encrypted and never shown again"`
 }
 
 type setScopeInput struct {
@@ -247,7 +247,7 @@ func (s *Server) registerCatalogTools(srv *mcp.Server) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "set_integration_scope",
-		Description: "ADMIN only. Scopes an integration to a Dynatrace management zone, or clears the scope with an empty name. " +
+		Description: "ADMIN only. Scopes a Dynatrace integration to a management zone, or clears the scope with an empty name. Grafana integrations have no scope. " +
 			"Credentials and status are not changed.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setScopeInput) (*mcp.CallToolResult, integrationOutput, error) {
 		actor, err := s.actor(ctx)

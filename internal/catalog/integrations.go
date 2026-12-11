@@ -18,15 +18,18 @@ import (
 
 type Platform string
 
-const PlatformDynatrace Platform = "dynatrace"
+const (
+	PlatformDynatrace Platform = "dynatrace"
+	PlatformGrafana   Platform = "grafana"
+)
 
 // ParsePlatform accepts only the platforms that have a connector.
 func ParsePlatform(s string) (Platform, error) {
 	switch p := Platform(strings.ToLower(strings.TrimSpace(s))); p {
-	case PlatformDynatrace:
+	case PlatformDynatrace, PlatformGrafana:
 		return p, nil
 	default:
-		return "", Invalid("platform must be dynatrace")
+		return "", Invalid("platform must be dynatrace or grafana")
 	}
 }
 
@@ -123,8 +126,12 @@ type SetIntegrationInput struct {
 var ErrIntegrationUnavailable = errors.New("integration unavailable")
 
 // healthQuery is a read that needs no data, to check the credentials without
-// depending on which signals the tenant holds.
-var healthQuery = map[Platform]string{PlatformDynatrace: "data record(ok = true)"}
+// depending on which signals the tenant holds. Grafana's connector answers its
+// health signal by listing the data sources, so the text only names the check.
+var healthQuery = map[Platform]string{
+	PlatformDynatrace: "data record(ok = true)",
+	PlatformGrafana:   "list data sources",
+}
 
 // scopeCountQuery counts the services a scope matches.
 var scopeCountQuery = map[Platform]func(zone string) string{
@@ -194,6 +201,13 @@ func (s *Service) SetIntegrationScope(ctx context.Context, actorID, id, manageme
 	if err := s.auth.RequireAdmin(ctx, actorID); err != nil {
 		return Integration{}, err
 	}
+	stored, err := s.repo.GetIntegration(ctx, id)
+	if err != nil {
+		return Integration{}, err
+	}
+	if stored.Platform != PlatformDynatrace {
+		return Integration{}, Invalid("the management zone scope applies to dynatrace integrations only")
+	}
 	zone := strings.TrimSpace(managementZone)
 	if len([]rune(zone)) > maxZoneLen {
 		return Integration{}, Invalid(fmt.Sprintf("management zone must have at most %d characters", maxZoneLen))
@@ -235,7 +249,7 @@ func (s *Service) TestIntegration(ctx context.Context, actorID, id string) (Inte
 		check.Status, check.Message = StatusMisconfigured, "the stored credentials cannot be decrypted: enter them again"
 	} else {
 		now := s.now()
-		_, qerr := conn.Query(ctx, creds, connector.Request{
+		ev, qerr := conn.Query(ctx, creds, connector.Request{
 			Signal: "health",
 			Query:  healthQuery[stored.Platform],
 			Window: connector.Window{Start: now.Add(-time.Minute), End: now},
@@ -250,6 +264,9 @@ func (s *Service) TestIntegration(ctx context.Context, actorID, id string) (Inte
 		}
 		if check.Status == StatusActive && stored.ManagementZone != "" {
 			check.Message = s.scopeNote(ctx, conn, creds, stored)
+		}
+		if check.Status == StatusActive && stored.Platform == PlatformGrafana {
+			check.Message = dataSourceNote(ev)
 		}
 	}
 
@@ -291,6 +308,23 @@ func (s *Service) scopeNote(ctx context.Context, conn connector.Connector, creds
 	default:
 		return fmt.Sprintf("the scope matches %d services", n)
 	}
+}
+
+// dataSourceNote tells an ADMIN which data sources Grafana showed the token.
+// Having none that can be read is a warning, not a failed test.
+func dataSourceNote(ev connector.Evidence) string {
+	var names []string
+	for _, row := range ev.Data {
+		name, _ := row["name"].(string)
+		typ, _ := row["type"].(string)
+		if name != "" {
+			names = append(names, name+" ("+typ+")")
+		}
+	}
+	if len(names) == 0 {
+		return "warning: the token can read no Prometheus or Loki data source"
+	}
+	return "data sources: " + strings.Join(names, ", ")
 }
 
 func toInt(v any) (int, bool) {

@@ -1,0 +1,91 @@
+# Local Grafana stack to develop the Grafana connector against: Grafana with a
+# Prometheus and a Loki data source, plus a little data to query. Development
+# only: fixed admin credentials, every port bound to localhost.
+#
+#   docker compose -f dev/grafana/docker-compose.yml up -d
+#   Grafana http://localhost:3000 (admin / admin), Prometheus :9090, Loki :3100
+#   docker compose -f dev/grafana/docker-compose.yml down -v   # remove data
+#
+# Read-only token for the connector (a Viewer service account), printed once.
+# Run it once per stack: the service account name and token names must be unique:
+#   SA=$(curl -s -u admin:admin -H 'Content-Type: application/json' -X POST localhost:3000/api/serviceaccounts \
+#        -d '{"name":"agent-readonly","role":"Viewer"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+#   curl -s -u admin:admin -H 'Content-Type: application/json' -X POST localhost:3000/api/serviceaccounts/$SA/tokens \
+#        -d "{\"name\":\"dev-$(date +%s)\"}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])'
+# Query through Grafana with it: /api/datasources/proxy/uid/prometheus/api/v1/query
+# and /api/datasources/proxy/uid/loki/loki/api/v1/query_range.
+
+name: agent-grafana-dev
+
+services:
+  grafana:
+    image: grafana/grafana-oss:12.4.3
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [prometheus, loki]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health | grep -q ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  prometheus:
+    image: prom/prometheus:v3.15.1
+    ports: ["127.0.0.1:9090:9090"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=2d
+    configs:
+      - source: prometheus-config
+        target: /etc/prometheus/prometheus.yml
+
+  node-exporter:
+    image: prom/node-exporter:v1.10.2
+
+  loki:
+    image: grafana/loki:3.5.0
+    ports: ["127.0.0.1:3100:3100"]
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+
+  # Pushes a few log lines a second, some of them errors, so LogQL has data.
+  log-generator:
+    image: curlimages/curl:8.19.0
+    depends_on: [loki]
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        i=0
+        until curl -sf http://loki:3100/ready >/dev/null; do sleep 2; done
+        while true; do
+          i=$$((i+1))
+          ts=$$(date +%s)000000000
+          if [ $$((i % 5)) -eq 0 ]; then level=error; msg="payment failed order=$$i timeout calling gateway"; else level=info; msg="request handled order=$$i"; fi
+          curl -s -X POST http://loki:3100/loki/api/v1/push -H 'Content-Type: application/json' \
+            -d "{\"streams\":[{\"stream\":{\"app\":\"checkout-api\",\"env\":\"dev\",\"level\":\"$$level\"},\"values\":[[\"$$ts\",\"$$msg\"]]}]}"
+          sleep 1
+        done
+
+configs:
+  prometheus-config:
+    content: |
+      global:
+        scrape_interval: 5s
+      scrape_configs:
+        - job_name: prometheus
+          static_configs: [{targets: ["prometheus:9090"]}]
+        - job_name: grafana
+          static_configs: [{targets: ["grafana:3000"]}]
+        - job_name: node
+          static_configs: [{targets: ["node-exporter:9100"]}]
+
+volumes:
+  grafana-data:

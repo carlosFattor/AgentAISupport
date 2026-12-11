@@ -1,6 +1,6 @@
 # Project status
 
-AI Observability Agent V1, as of 2026-12-10. Roadmap: [ai-observability-agent-roadmap-v1.md](./ai-observability-agent-roadmap-v1.md). Specs: #1 (V1), #2 (Etapa 1), #3, #4 and #5 (Etapa 2), #6, #7 and #8 (Etapa 3).
+AI Observability Agent V1, as of 2026-12-10. Roadmap: [ai-observability-agent-roadmap-v1.md](./ai-observability-agent-roadmap-v1.md). Specs: #1 (V1), #2 (Etapa 1), #3, #4 and #5 (Etapa 2), #6, #7, #8 and #9 (Etapa 3).
 
 ## Roadmap progress
 
@@ -8,7 +8,7 @@ AI Observability Agent V1, as of 2026-12-10. Roadmap: [ai-observability-agent-ro
 flowchart LR
     E1["Etapa 1<br/>POC OpenBot + MCP + Google auth<br/>DONE, GO decision"]:::done
     E2["Etapa 2<br/>Backend foundation<br/>DONE, 3 slices"]:::done
-    E3["Etapa 3<br/>Dynatrace and Grafana connectors<br/>IN PROGRESS: Dynatrace done, Grafana pending"]:::partial
+    E3["Etapa 3<br/>Dynatrace and Grafana connectors<br/>DONE: Grafana connector and Integration added"]:::done
     E4["Etapa 4<br/>Investigation agent with Eino<br/>NOT STARTED"]:::todo
     E5["Etapa 5<br/>Full OpenBot integration<br/>NOT STARTED"]:::todo
     E6["Etapa 6<br/>Production readiness<br/>NOT STARTED"]:::todo
@@ -24,7 +24,7 @@ flowchart LR
 | --- | --- | --- |
 | 1. POC | Remote MCP over Streamable HTTP, OAuth for OpenBot, Google sign-in, two-user isolation, token renewal, all validated with the real OpenBot desktop app | HTTPS not exercised (only `localhost`); PolyForm license accepted for personal use |
 | 2. Foundation | PostgreSQL identity and tokens, RBAC (ADMIN and USER) with admin tools, append-only audit log with a read tool, generic job queue and worker | No job handler yet; no rate limiting; see the known gaps in the Etapa 2 docs |
-| 3. Connectors | Dynatrace connector (DQL, read-only token, Evidence), Applications and Environments with user assignment, Dynatrace Integrations with encrypted tokens and a tested status, management zone scope, `get_application_health` with fixed rules. All verified against the Dynatrace trial tenant | Grafana connector and its Integration; services and dependency mapping; problems raised only on a workload are not matched; no rate limit across health requests; no tool to remove Applications or Environments; no encryption key rotation |
+| 3. Connectors | Dynatrace connector (DQL, read-only token, Evidence), Applications and Environments with user assignment, Dynatrace Integrations with encrypted tokens and a tested status, management zone scope, `get_application_health` with fixed rules, all verified against the Dynatrace trial tenant. Grafana connector (PromQL and LogQL through the data source proxy, service account token) and Grafana Integrations, verified against the local stack in `dev/grafana` | Grafana in application health and Grafana traces (Tempo); services and dependency mapping; problems raised only on a workload are not matched; no rate limit across health requests; no tool to remove Applications or Environments; no encryption key rotation |
 | 4 to 6 | Nothing yet | The LLM workflow, the investigation tools and a deployment target |
 
 ## What the running system looks like today
@@ -189,4 +189,4 @@ gitGraph
 
 ## Next step
 
-Finish Etapa 3 with the Grafana connector: the same Connector contract, a service account token per Integration, PromQL and LogQL, and the degraded mode of ADR-0004 once both platforms exist. After that, Etapa 4 (the investigation agent) can reuse the credential resolution and the health signals as its starting evidence.
+Etapa 4, the investigation agent: it can reuse `ResolveCredentials` for both platforms (an Integration that is not active leaves the investigation in the degraded mode of ADR-0004) and the health signals as its starting evidence. Access to the company's real Grafana and its data sources still has to be confirmed before relying on the Grafana Integration.

@@ -22,6 +22,7 @@ import (
 	"github.com/carlosFattor/AgentAISupport/internal/catalog"
 	"github.com/carlosFattor/AgentAISupport/internal/connector"
 	"github.com/carlosFattor/AgentAISupport/internal/connector/dynatrace"
+	"github.com/carlosFattor/AgentAISupport/internal/connector/grafana"
 	"github.com/carlosFattor/AgentAISupport/internal/health"
 	"github.com/carlosFattor/AgentAISupport/internal/identity"
 	"github.com/carlosFattor/AgentAISupport/internal/queue"
@@ -76,6 +77,9 @@ type Config struct {
 	// Dynatrace is the connector used to test Dynatrace integrations; it
 	// defaults to the real one. Tests point it at a fake tenant.
 	Dynatrace connector.Connector
+	// Grafana is the connector used to test Grafana integrations; it defaults
+	// to the real one. Tests point it at a fake Grafana.
+	Grafana connector.Connector
 
 	// AccessTokenTTL defaults to one hour; short values are for exercising
 	// token renewal during manual tests.
@@ -149,6 +153,9 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.Dynatrace == nil {
 		cfg.Dynatrace = dynatrace.New(dynatrace.WithLogger(logger))
 	}
+	if cfg.Grafana == nil {
+		cfg.Grafana = grafana.New(grafana.WithLogger(logger))
+	}
 
 	st, err := store.Open(ctx, cfg.DatabaseURL, cfg.DBTimeout)
 	if err != nil {
@@ -164,9 +171,12 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	s.audit = audit.NewService(st, s.users, cfg.Now)
 	s.catalog = catalog.NewService(st, s.users, cfg.Now, catalog.Options{
-		Sealer:     sealer,
-		Logger:     logger,
-		Connectors: map[catalog.Platform]connector.Connector{catalog.PlatformDynatrace: cfg.Dynatrace},
+		Sealer: sealer,
+		Logger: logger,
+		Connectors: map[catalog.Platform]connector.Connector{
+			catalog.PlatformDynatrace: cfg.Dynatrace,
+			catalog.PlatformGrafana:   cfg.Grafana,
+		},
 	})
 	s.health = health.NewService(s.catalog,
 		map[catalog.Platform]connector.Connector{catalog.PlatformDynatrace: cfg.Dynatrace}, cfg.Now, logger)

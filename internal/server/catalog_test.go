@@ -446,7 +446,7 @@ func TestSetIntegrationValidatesItsInput(t *testing.T) {
 		{"plain http", map[string]any{"application_id": app.ApplicationID, "environment_id": prod, "platform": "dynatrace", "url": "http://abc12345.apps.dynatrace.com", "token": dynatraceToken}, "invalid_argument"},
 		{"classic tenant", map[string]any{"application_id": app.ApplicationID, "environment_id": prod, "platform": "dynatrace", "url": "https://abc12345.live.dynatrace.com", "token": dynatraceToken}, "invalid_argument"},
 		{"empty token", map[string]any{"application_id": app.ApplicationID, "environment_id": prod, "platform": "dynatrace", "url": grail, "token": " "}, "invalid_argument"},
-		{"unknown platform", map[string]any{"application_id": app.ApplicationID, "environment_id": prod, "platform": "grafana", "url": grail, "token": dynatraceToken}, "invalid_argument"},
+		{"unknown platform", map[string]any{"application_id": app.ApplicationID, "environment_id": prod, "platform": "datadog", "url": grail, "token": dynatraceToken}, "invalid_argument"},
 		{"unknown environment", map[string]any{"application_id": app.ApplicationID, "environment_id": "00000000-0000-0000-0000-000000000000", "platform": "dynatrace", "url": grail, "token": dynatraceToken}, "not_found"},
 		{"environment of another application", map[string]any{"application_id": other.ApplicationID, "environment_id": prod, "platform": "dynatrace", "url": grail, "token": dynatraceToken}, "not_found"},
 	}
@@ -712,7 +712,7 @@ func TestInvestigationsResolveCredentialsOnlyForAssignedUsersAndActiveIntegratio
 	if _, err := resolve(adminID); !errors.Is(err, catalog.ErrIntegrationUnavailable) {
 		t.Errorf("a misconfigured integration must not be used: %v", err)
 	}
-	if _, err := catalogSvc.ResolveCredentials(t.Context(), adminID, app.ApplicationID, env, "grafana"); !errors.Is(err, appidentity.ErrNotFound) {
+	if _, err := catalogSvc.ResolveCredentials(t.Context(), adminID, app.ApplicationID, env, catalog.PlatformGrafana); !errors.Is(err, appidentity.ErrNotFound) {
 		t.Errorf("no integration for the platform: err = %v, want not found", err)
 	}
 }
