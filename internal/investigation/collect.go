@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,8 +84,10 @@ func (s *Service) collectPlatform(ctx context.Context, p catalog.Platform, t tar
 	switch {
 	case errors.Is(err, identity.ErrNotFound):
 		return unusable(res, FlagIntegrationNotConfigured, "no "+string(p)+" integration is configured for this environment")
+	case errors.Is(err, catalog.ErrIntegrationUnavailable):
+		return unusable(res, FlagIntegrationUnavailable, "the integration is not active or its credentials cannot be read")
 	case err != nil:
-		return unusable(res, FlagIntegrationUnavailable, err.Error())
+		return unusable(res, FlagIntegrationUnavailable, "the integration could not be resolved")
 	}
 
 	var evidence []Evidence
@@ -182,20 +185,11 @@ func evidenceOfSignal(sig health.Signal, window connector.Window) Evidence {
 
 func appendUnique(dst []string, add ...string) []string {
 	for _, a := range add {
-		if !contains(dst, a) {
+		if !slices.Contains(dst, a) {
 			dst = append(dst, a)
 		}
 	}
 	return dst
-}
-
-func contains(list []string, s string) bool {
-	for _, e := range list {
-		if e == s {
-			return true
-		}
-	}
-	return false
 }
 
 // grafanaRequest is one curated query against Grafana.
@@ -231,10 +225,24 @@ func (s *Service) grafanaRequests(appName string, window connector.Window) ([]gr
 	step := max(window.End.Sub(window.Start)/grafanaPoints, minStep).Round(time.Second)
 	logSel := fmt.Sprintf(`{%s=~%q}`, s.grafanaLogLabel, re)
 	return []grafanaRequest{
-		{signalErrorLogRate, "logs",
-			fmt.Sprintf(`sum(count_over_time(%s %s [%ds]))`, logSel, errorFilter, int(step.Seconds())), maxStoredRecords},
-		{signalErrorLogs, "logs", fmt.Sprintf(`%s %s`, logSel, errorFilter), grafanaLogRecords},
-		{signalAvailability, "metrics", fmt.Sprintf(`up{%s=~%q}`, s.grafanaMetricLabel, re), maxStoredRecords},
+		{
+			signal:  signalErrorLogRate,
+			kind:    "logs",
+			query:   fmt.Sprintf(`sum(count_over_time(%s %s [%ds]))`, logSel, errorFilter, int(step.Seconds())),
+			records: maxStoredRecords,
+		},
+		{
+			signal:  signalErrorLogs,
+			kind:    "logs",
+			query:   fmt.Sprintf(`%s %s`, logSel, errorFilter),
+			records: grafanaLogRecords,
+		},
+		{
+			signal:  signalAvailability,
+			kind:    "metrics",
+			query:   fmt.Sprintf(`up{%s=~%q}`, s.grafanaMetricLabel, re),
+			records: maxStoredRecords,
+		},
 	}, nil
 }
 

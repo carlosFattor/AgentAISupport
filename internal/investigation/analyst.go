@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/carlosFattor/AgentAISupport/internal/catalog"
 	"github.com/carlosFattor/AgentAISupport/internal/connector"
 	"github.com/carlosFattor/AgentAISupport/internal/health"
 )
@@ -44,12 +47,12 @@ type AnalysisInput struct {
 }
 
 type FindingBrief struct {
-	Ref         string   `json:"ref"`
-	Type        string   `json:"type"`
-	Description string   `json:"description"`
-	Services    []string `json:"services,omitempty"`
-	EvidenceRef []string `json:"evidence_refs"`
-	Confidence  int      `json:"confidence"`
+	Ref          string   `json:"ref"`
+	Type         string   `json:"type"`
+	Description  string   `json:"description"`
+	Services     []string `json:"services,omitempty"`
+	EvidenceRefs []string `json:"evidence_refs"`
+	Confidence   int      `json:"confidence"`
 }
 
 type EvidenceBrief struct {
@@ -140,7 +143,7 @@ func briefOf(ref string, e Evidence) EvidenceBrief {
 func digestOf(e Evidence) string {
 	var v any
 	switch {
-	case e.Platform == "grafana" && e.Signal == signalErrorLogRate:
+	case e.Platform == string(catalog.PlatformGrafana) && e.Signal == signalErrorLogRate:
 		series := valuesByTime(e.Data)
 		var total, first, last float64
 		for i, x := range series {
@@ -153,9 +156,9 @@ func digestOf(e Evidence) string {
 			}
 		}
 		v = map[string]any{"points": len(series), "error_lines": total, "first_third": first, "last_third": last}
-	case e.Platform == "grafana" && e.Signal == signalErrorLogs:
+	case e.Platform == string(catalog.PlatformGrafana) && e.Signal == signalErrorLogs:
 		v = map[string]any{"lines": len(e.Data), "top_messages": topLines(e.Data)}
-	case e.Platform == "grafana" && e.Signal == signalAvailability:
+	case e.Platform == string(catalog.PlatformGrafana) && e.Signal == signalAvailability:
 		var down int
 		for _, rec := range e.Data {
 			if x, ok := floatOf(rec["value"]); ok && x == 0 {
@@ -252,7 +255,7 @@ func interpret(a Analysis, findings []Finding, refs map[string]string, evidence 
 		limitedByData := false
 		for _, fr := range d.FindingRefs {
 			id, ok := refs[fr]
-			if !ok || contains(ids, id) {
+			if !ok || slices.Contains(ids, id) {
 				continue
 			}
 			ids = append(ids, id)
@@ -326,11 +329,7 @@ func interpret(a Analysis, findings []Finding, refs map[string]string, evidence 
 }
 
 func sortByConfidence(h []Hypothesis) {
-	for i := 1; i < len(h); i++ {
-		for j := i; j > 0 && h[j].Confidence > h[j-1].Confidence; j-- {
-			h[j], h[j-1] = h[j-1], h[j]
-		}
-	}
+	sort.SliceStable(h, func(i, j int) bool { return h[i].Confidence > h[j].Confidence })
 }
 
 func validLayer(l Layer) bool {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/carlosFattor/AgentAISupport/internal/catalog"
 	"github.com/carlosFattor/AgentAISupport/internal/connector"
 )
 
@@ -59,16 +60,16 @@ func detect(evidence []Evidence, window connector.Window, newID func() string) [
 	}
 	for _, e := range evidence {
 		switch e.Platform {
-		case "dynatrace":
+		case string(catalog.PlatformDynatrace):
 			if typ, desc, services, base, ok := dynatraceFinding(e); ok {
 				add(typ, desc, services, base, e)
 			}
-		case "grafana":
+		case string(catalog.PlatformGrafana):
 			switch e.Signal {
 			case signalErrorLogRate:
 				if typ, desc, base, ok := errorLogRateFinding(e); ok {
 					supporting := []Evidence{e}
-					if lines, ok := byKey["grafana/"+signalErrorLogs]; ok {
+					if lines, ok := byKey[string(catalog.PlatformGrafana)+"/"+signalErrorLogs]; ok {
 						supporting = append(supporting, lines)
 					}
 					add(typ, desc, nil, base, supporting...)
@@ -117,7 +118,7 @@ func servicesIn(summary map[string]any) []string {
 	var names []string
 	seen := map[string]bool{}
 	for _, key := range []string{"worst_services", "regressed_services", "by_service"} {
-		for _, item := range maps(summary[key]) {
+		for _, item := range recordsOf(summary[key]) {
 			if name, _ := item["service"].(string); name != "" && !seen[name] {
 				seen[name] = true
 				names = append(names, name)
@@ -193,8 +194,8 @@ func targetDownFinding(e Evidence) (string, bool) {
 	return fmt.Sprintf("%d scrape target(s) of the application reported down during the window", len(down)), true
 }
 
-// maps reads a list of records, whether built in memory or decoded from JSON.
-func maps(v any) []map[string]any {
+// recordsOf reads a list of records, whether built in memory or decoded from JSON.
+func recordsOf(v any) []map[string]any {
 	switch x := v.(type) {
 	case []map[string]any:
 		return x

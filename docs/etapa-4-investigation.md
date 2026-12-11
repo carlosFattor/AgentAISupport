@@ -32,7 +32,7 @@ sequenceDiagram
     S-->>U: status, Report
 ```
 
-The workflow is an Eino chain of four steps (resolve, gather, observe, analyze) run by the worker's job handler for the kind `investigation`. The analyst is an Eino OpenAI chat model; the model is `gpt-4` unless `OPENAI_MODEL` says otherwise (ADR-0003: no provider abstraction beyond the small `Analyst` boundary that tests script).
+The workflow is an Eino chain of four steps (resolve, gather, observe, analyze) run by the worker's job handler for the kind `investigation`. The analyst is an Eino OpenAI chat model; the model is `gpt-4` (ADR-0003: no provider configuration; the small `Analyst` boundary exists so tests can script the LLM).
 
 ## Status
 
@@ -47,7 +47,7 @@ The workflow is an Eino chain of four steps (resolve, gather, observe, analyze) 
 | `failed`: token budget | The input cannot fit the budget, or the analyst used more than the budget | failed at once |
 | retried, then `failed` | The analysis service failed or answered with something unreadable. Retried by the queue (10 s, then 30 s); after the third attempt the Investigation fails with a safe reason | failed |
 
-An Investigation whose job failed without the handler saying so (a lease that expired on the last attempt, a panic) is marked `failed` the next time it is read, with the job's error as the reason.
+An Investigation whose job failed without the handler saying so (a lease that expired on the last attempt, a panic) is marked `failed` the next time it is read, with the reason "the job failed after its last attempt" (the job's error is logged, not stored).
 
 ## Inputs
 
@@ -58,7 +58,7 @@ An Investigation whose job failed without the handler saying so (a lease that ex
 - `Window` follows the shared connector rule (at most 7 days long, starting no earlier than 7 days ago) and must not end in the future.
 - Investigations need an analyst. Without `OPENAI_API_KEY` the server logs that Investigations are disabled, registers no handler and `Start` is refused.
 
-`Get(userID, id)` returns the Investigation, its steps and, once it is completed or timed out, the Report. A USER reads only their own; an ADMIN reads any; anyone else gets not found. Investigations older than 90 days are not returned (ADR-0005; a purge is not built yet).
+`Get(userID, id)` returns the Investigation, its steps and, once it is completed or timed out, the Report. A USER reads only their own; an ADMIN reads any; anyone else gets not found. A USER who lost access to the Application no longer reads its Investigations either. Investigations older than 90 days are not returned (ADR-0005; a purge is not built yet).
 
 ## What is collected
 
@@ -110,8 +110,6 @@ Data quality flags: `integration_unavailable`, `integration_not_configured`, `si
 | Variable | Purpose |
 | --- | --- |
 | `OPENAI_API_KEY` | Enables Investigations. Never logged. |
-| `OPENAI_MODEL` | Defaults to `gpt-4` |
-| `OPENAI_BASE_URL` | Optional, for a compatible endpoint |
 | `GRAFANA_LOG_LABEL`, `GRAFANA_METRIC_LABEL` | Labels that hold the Application name in Loki and Prometheus (`app`, `job`) |
 
 ## Known gaps
@@ -122,6 +120,11 @@ Data quality flags: `integration_unavailable`, `integration_not_configured`, `si
 - Dynatrace Evidence holds each signal's summary, not raw rows.
 - The 90-day retention is a read filter; nothing purges old rows.
 - The analyst is only exercised against a fake OpenAI endpoint; it has not been run against the real API.
+- Steps and token usage of an attempt that failed and was retried are not stored (only the log has them), and each attempt gets the whole token budget, so an Investigation that needed retries can spend it up to three times.
+- Cross-signal temporal analysis is left to the analyst: the rules only look at the time profile of one series. Conflicts between platforms are flagged only when the analyst reports them.
+- An empty result counts as Evidence: a Grafana that matches nothing for the Application yields Evidence with no records, not a failure.
+- Nothing sets the soft delete flag yet; the 90-day filter applies at read time.
+- An Investigation whose job failed without the handler saying so is failed when it is next read, not when it happens.
 
 ## Tests
 

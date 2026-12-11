@@ -941,6 +941,23 @@ func TestInvestigationsAreReadableOnlyByTheirOwnerAndAdmins(t *testing.T) {
 	}
 }
 
+func TestAnOwnerWhoLostAccessToTheApplicationNoLongerReadsItsInvestigations(t *testing.T) {
+	r := newRig(t)
+	inv := r.start()
+	r.runJob()
+	ctx := context.Background()
+	if err := r.cat.Unassign(ctx, r.admin.ID, r.app.ID, r.user.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := r.svc.Get(ctx, r.user.ID, inv.ID); !errors.Is(err, identity.ErrNotFound) {
+		t.Fatalf("the owner reading after losing access: %v, want not found", err)
+	}
+	if v, err := r.svc.Get(ctx, r.admin.ID, inv.ID); err != nil || v.Report == nil {
+		t.Fatalf("an admin reading it: %+v, %v", v, err)
+	}
+}
+
 func TestStartingAndFinishingAreRecordedInTheAuditLog(t *testing.T) {
 	r := newRig(t)
 	inv := r.start()

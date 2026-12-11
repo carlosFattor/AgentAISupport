@@ -69,7 +69,7 @@ func run(logger *slog.Logger) error {
 	var analyst investigation.Analyst
 	if key := os.Getenv("OPENAI_API_KEY"); key != "" {
 		a, err := investigation.NewOpenAIAnalyst(ctx, investigation.OpenAIConfig{
-			APIKey: key, Model: os.Getenv("OPENAI_MODEL"), BaseURL: os.Getenv("OPENAI_BASE_URL"),
+			APIKey: key,
 		})
 		if err != nil {
 			return fmt.Errorf("configuring the analyst: %w", err)

@@ -32,6 +32,7 @@ type run struct {
 	// Eino refuses to enter a step once its context is done, and a deadline
 	// is an outcome to record, not an error.
 	work    context.Context
+	parent  context.Context
 	inv     Investigation
 	attempt int
 	app     catalog.Application
@@ -87,7 +88,7 @@ func (s *Service) Handle(ctx context.Context, job queue.Job) error {
 
 	work, cancel := context.WithDeadline(ctx, s.deadline(ctx))
 	defer cancel()
-	r := &run{work: work, inv: inv, attempt: job.Attempt}
+	r := &run{work: work, parent: ctx, inv: inv, attempt: job.Attempt}
 	flow, err := compose.NewChain[*run, *run]().
 		AppendLambda(compose.InvokableLambda(s.resolve)).
 		AppendLambda(compose.InvokableLambda(s.gather)).
@@ -144,6 +145,21 @@ func (s *Service) resolve(_ context.Context, r *run) (*run, error) {
 	return r, nil
 }
 
+// ended reports whether the work context is done and records what that means:
+// the workflow deadline is the timeout outcome, but the worker's own context
+// ending is an interruption to retry, never a final result.
+func (r *run) ended() bool {
+	if r.work.Err() == nil {
+		return false
+	}
+	if r.parent.Err() != nil {
+		r.transient, r.transientReason = r.parent.Err(), "the worker was interrupted"
+	} else {
+		r.timedOut = true
+	}
+	return true
+}
+
 func (r *run) reasonNow() string {
 	if r.failure != nil {
 		return r.failure.Error()
@@ -175,8 +191,7 @@ func (s *Service) gather(_ context.Context, r *run) (*run, error) {
 		}
 		s.record(r, "collect:"+string(res.platform), s.now(), outcome, detail)
 	}
-	if r.work.Err() != nil {
-		r.timedOut = true
+	if r.ended() {
 		return r, nil
 	}
 	if len(r.evidence) == 0 {
@@ -230,8 +245,7 @@ func (s *Service) analyze(_ context.Context, r *run) (*run, error) {
 		switch {
 		case errors.Is(err, ErrTokenBudget):
 			r.failure = ErrTokenBudget
-		case r.work.Err() != nil:
-			r.timedOut = true
+		case r.ended():
 		default:
 			r.transient = err
 			r.transientReason = "the analysis service failed"
@@ -305,7 +319,7 @@ func (s *Service) analysisInput(r *run) (AnalysisInput, map[string]string) {
 		refs[ref] = f.ID
 		brief := FindingBrief{Ref: ref, Type: f.Type, Description: f.Description, Services: f.Services, Confidence: f.Confidence}
 		for _, id := range f.EvidenceIDs {
-			brief.EvidenceRef = append(brief.EvidenceRef, evRef[id])
+			brief.EvidenceRefs = append(brief.EvidenceRefs, evRef[id])
 		}
 		in.Findings = append(in.Findings, brief)
 	}
@@ -325,7 +339,6 @@ func (s *Service) conclude(ctx context.Context, r *run, log *slog.Logger) error 
 		f.Status, f.Reason = StatusFailed, r.failure.Error()
 		handlerErr = queue.Permanent(r.failure)
 	case r.transient != nil && r.attempt < queue.MaxAttempts:
-		log.Warn("investigation attempt failed, will retry", "reason", r.transientReason)
 		// The job keeps this error, so it carries the safe reason, not the cause.
 		return errors.New(r.transientReason)
 	case r.transient != nil:

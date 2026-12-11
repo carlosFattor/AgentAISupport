@@ -153,7 +153,10 @@ func (s *Store) FinishInvestigation(ctx context.Context, id string, f investigat
 		}
 	}
 	for i, fd := range f.Findings {
-		services, _ := json.Marshal(nonNilStrings(fd.Services))
+		services, err := json.Marshal(nonNilStrings(fd.Services))
+		if err != nil {
+			return fmt.Errorf("encoding finding services: %w", err)
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO investigation_findings (id, investigation_id, seq, type, description, services,
 			                                    evidence_ids, confidence, window_start, window_end)
@@ -164,7 +167,10 @@ func (s *Store) FinishInvestigation(ctx context.Context, id string, f investigat
 		}
 	}
 	for i, h := range f.Hypotheses {
-		limitations, _ := json.Marshal(nonNilStrings(h.Limitations))
+		limitations, err := json.Marshal(nonNilStrings(h.Limitations))
+		if err != nil {
+			return fmt.Errorf("encoding hypothesis limitations: %w", err)
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO investigation_hypotheses (id, investigation_id, seq, description, layer, confidence,
 			                                      finding_ids, reasoning, limitations)

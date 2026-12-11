@@ -212,6 +212,12 @@ func (s *Service) Get(ctx context.Context, userID, id string) (View, error) {
 	if v.CreatedBy != userID && u.Role != identity.RoleAdmin {
 		return View{}, catalog.NotFound("investigation")
 	}
+	if u.Role != identity.RoleAdmin {
+		// An owner who lost access to the application no longer reads its diagnoses.
+		if _, err := s.catalog.ResolveApplication(ctx, userID, v.ApplicationID); err != nil {
+			return View{}, err
+		}
+	}
 	if !v.Status.Terminal() {
 		if reconciled, err := s.reconcile(ctx, v); err != nil {
 			return View{}, err
@@ -240,8 +246,9 @@ func (s *Service) reconcile(ctx context.Context, v View) (bool, error) {
 	case job.Status != queue.StatusFailed:
 		return false, nil
 	}
+	s.log.Warn("investigation failed with its job", "investigation_id", v.ID, "job_id", v.JobID, "job_error", job.LastError)
 	err = s.repo.FinishInvestigation(ctx, v.ID, Finish{
-		At: s.now(), Status: StatusFailed, Reason: "the job failed: " + job.LastError,
+		At: s.now(), Status: StatusFailed, Reason: "the job failed after its last attempt",
 		DataQuality: []QualityFlag{}, TokenUsage: TokenUsage{Budget: s.budget},
 	})
 	if err != nil && !errors.Is(err, ErrAlreadyFinished) {
